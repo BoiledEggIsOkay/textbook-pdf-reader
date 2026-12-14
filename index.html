@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScholarSplit — Academic Textbook PDF Reader</title>
+  <title>ScholarSplit — High-Speed Academic Textbook PDF Reader</title>
 
   <!-- Google Fonts: Inter & JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -16,9 +16,6 @@
   <!-- PDF.js v3.11.174 -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf_viewer.min.css" />
-
-  <!-- jsPDF (used exclusively to generate a clean, multi-page sample textbook PDF on demand) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
@@ -37,70 +34,98 @@
   </script>
 
   <style>
-    /* Custom scrollbars for calm academic feel */
+    /* Calm academic scrollbars */
     ::-webkit-scrollbar {
       width: 8px;
       height: 8px;
     }
     ::-webkit-scrollbar-track {
-      background: #e2e8f0;
+      background: #e5e7eb;
     }
     ::-webkit-scrollbar-thumb {
-      background: #94a3b8;
+      background: #9ca3af;
       border-radius: 9999px;
     }
     ::-webkit-scrollbar-thumb:hover {
-      background: #64748b;
+      background: #6b7280;
     }
 
-    /* PDF.js Text Layer & Annotation Overlay alignment */
-    .pdf-page-wrapper {
-      position: relative;
-      margin: 0 auto 20px auto;
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Virtualized Page Slot inside scroll spacer */
+    .page-slot {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
       background-color: #ffffff;
-      box-shadow: 0 4px 16px -2px rgba(15, 23, 42, 0.14), 0 2px 6px -1px rgba(15, 23, 42, 0.08);
+      box-shadow: 0 4px 14px -2px rgba(15, 23, 42, 0.12), 0 1px 4px -1px rgba(15, 23, 42, 0.06);
       border-radius: 4px;
       overflow: hidden;
-      user-select: text;
+      contain: layout style;
     }
 
-    .pdf-page-wrapper canvas {
+    .page-slot canvas {
       display: block;
       width: 100%;
       height: 100%;
     }
 
-    .pdf-page-wrapper .textLayer {
+    /* PDF.js Text Layer */
+    .page-slot .textLayer {
       position: absolute;
       inset: 0;
       opacity: 0.28;
       line-height: 1;
       z-index: 2;
       pointer-events: auto;
+      user-select: text;
     }
 
-    /* Disable text selection when using box-draw, stamp, note, or eraser tools */
-    .tool-mode-interactive .pdf-page-wrapper .textLayer {
+    .tool-mode-interactive .page-slot .textLayer {
       pointer-events: none;
       user-select: none;
     }
 
-    .annotation-layer {
+    /* Search Bounding-Box Layer */
+    .search-layer {
       position: absolute;
       inset: 0;
       z-index: 3;
       pointer-events: none;
     }
 
-    /* Enable pointer events on annotation layer for interactive tools */
+    .search-hit-box {
+      position: absolute;
+      background-color: rgba(250, 204, 21, 0.45);
+      border-bottom: 1.5px solid rgba(202, 138, 4, 0.7);
+      border-radius: 2px;
+      mix-blend-mode: multiply;
+    }
+
+    .search-hit-box.active-match {
+      background-color: rgba(249, 115, 22, 0.58);
+      outline: 2px solid #ea580c;
+      outline-offset: 1px;
+      z-index: 2;
+    }
+
+    /* Annotation & Grading Layer */
+    .annotation-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+      pointer-events: none;
+    }
+
     .tool-mode-interactive .annotation-layer {
       pointer-events: auto;
     }
 
-    /* Individual annotation items remain clickable in eraser or select mode */
     .anno-item {
       pointer-events: auto;
-      transition: transform 0.12s ease, box-shadow 0.12s ease;
+      transition: transform 0.1s ease, opacity 0.1s ease;
     }
 
     .tool-eraser .anno-item:hover {
@@ -110,12 +135,11 @@
       opacity: 0.75;
     }
 
-    /* Cursor styles per active tool */
-    .tool-highlight-box .annotation-layer {
+    /* Cursors per active tool */
+    .tool-highlight .annotation-layer {
       cursor: crosshair;
     }
-    .tool-check .annotation-layer,
-    .tool-cross .annotation-layer,
+    .tool-stamp .annotation-layer,
     .tool-note .annotation-layer {
       cursor: copy;
     }
@@ -124,7 +148,7 @@
     #split-divider {
       width: 6px;
       cursor: col-resize;
-      background-color: #cbd5e1;
+      background-color: #d1d5db;
       transition: background-color 0.15s ease;
       position: relative;
       z-index: 20;
@@ -132,7 +156,7 @@
     }
     #split-divider:hover,
     #split-divider.dragging {
-      background-color: #3b82f6;
+      background-color: #4f46e5;
     }
     #split-divider::after {
       content: "";
@@ -142,7 +166,7 @@
       transform: translate(-50%, -50%);
       width: 2px;
       height: 28px;
-      background-color: #64748b;
+      background-color: #6b7280;
       border-radius: 2px;
     }
     #split-divider:hover::after,
@@ -150,185 +174,270 @@
       background-color: #ffffff;
     }
 
-    /* Subtle pulse for active margin note pin */
     @keyframes pinPop {
       0% { transform: translate(-50%, -50%) scale(0.6); }
-      70% { transform: translate(-50%, -50%) scale(1.12); }
+      75% { transform: translate(-50%, -50%) scale(1.1); }
       100% { transform: translate(-50%, -50%) scale(1); }
     }
     .note-pin {
-      animation: pinPop 0.2s ease-out forwards;
+      animation: pinPop 0.18s ease-out forwards;
     }
   </style>
 </head>
-<body class="bg-slate-100 text-slate-800 font-sans h-screen flex flex-col overflow-hidden select-none">
+<body class="bg-[#f4f5f7] text-slate-800 font-sans h-screen flex flex-col overflow-hidden select-none">
 
-  <!-- ==================== TOP GLOBAL TOOLBAR ==================== -->
-  <header class="bg-slate-900 text-slate-100 border-b border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-30 shadow-sm">
-    <!-- Left: Brand, Sidebar Toggle & File Actions -->
+  <!-- ==================== TOP GLOBAL WORKSPACE BAR ==================== -->
+  <header class="bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 z-30 shadow-2xs">
+    <!-- Left: Sidebar Toggle, Brand & File Load -->
     <div class="flex items-center gap-2">
-      <button id="btn-toggle-sidebar" title="Toggle Bookmarks & Notes Sidebar"
-        class="p-2 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition flex items-center gap-1.5">
+      <button id="btn-toggle-sidebar" title="Toggle Study Sidebar"
+        class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
         <i data-lucide="panel-left" class="w-4 h-4"></i>
       </button>
 
-      <div class="flex items-center gap-2 pr-2 border-r border-slate-700">
-        <div class="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center shadow-inner">
-          <i data-lucide="book-open-check" class="w-4 h-4 text-white"></i>
+      <div class="flex items-center gap-2 pr-2.5 border-r border-slate-200">
+        <div class="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-2xs">
+          <i data-lucide="book-open-check" class="w-4 h-4"></i>
         </div>
         <div class="hidden sm:block">
-          <h1 class="text-sm font-semibold tracking-tight leading-none text-white">ScholarSplit</h1>
-          <p id="doc-title-display" class="text-[11px] text-slate-400 truncate max-w-[170px] mt-0.5">No textbook loaded</p>
+          <div class="flex items-center gap-1.5">
+            <h1 class="text-sm font-bold tracking-tight text-slate-900 leading-none">ScholarSplit</h1>
+            <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">TURBO</span>
+          </div>
+          <p id="doc-title-display" class="text-[11px] text-slate-500 truncate max-w-[165px] mt-0.5">No textbook loaded</p>
         </div>
       </div>
 
-      <!-- Open PDF & Sample PDF -->
-      <label class="cursor-pointer bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-slate-700 transition flex items-center gap-1.5">
-        <i data-lucide="folder-open" class="w-3.5 h-3.5 text-indigo-400"></i>
+      <!-- Open Local PDF -->
+      <label class="cursor-pointer bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1.5 shadow-2xs">
+        <i data-lucide="folder-open" class="w-3.5 h-3.5 text-indigo-300"></i>
         <span>Open PDF</span>
         <input id="file-input" type="file" accept="application/pdf" class="hidden" />
       </label>
 
-      <button id="btn-load-sample" title="Generate and open a 4-page sample math textbook with problems & answer key"
-        class="bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 hover:text-indigo-200 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-indigo-500/30 transition flex items-center gap-1.5">
+      <!-- Load Built-In Sample Workbook -->
+      <button id="btn-load-sample" title="Load instant 4-page Calculus & Linear Algebra sample workbook"
+        class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-indigo-200/80 transition flex items-center gap-1.5">
         <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
         <span class="hidden md:inline">Sample Textbook</span>
       </button>
     </div>
 
-    <!-- Center: Annotation & Study Tools -->
-    <div class="flex items-center gap-1 bg-slate-800/90 p-1 rounded-xl border border-slate-700/80 overflow-x-auto max-w-full">
-      <!-- Select / Text Mode -->
+    <!-- Center: Annotation & Answer-Checking Toolbar -->
+    <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/90 overflow-x-auto max-w-full">
+      <!-- Select / Pan (V) -->
       <button data-tool="select" title="Select Text & Scroll (V)"
-        class="tool-btn active-tool px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition bg-indigo-600 text-white">
+        class="tool-btn px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition bg-indigo-600 text-white shadow-2xs">
         <i data-lucide="mouse-pointer-2" class="w-3.5 h-3.5"></i>
-        <span class="hidden lg:inline">Select</span>
+        <span class="hidden xl:inline">Select</span>
       </button>
 
-      <!-- Highlight Tool -->
-      <button data-tool="highlight" title="Highlight Text or Drag Box (H)"
-        class="tool-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-300 hover:bg-slate-700 hover:text-white">
-        <i data-lucide="highlighter" class="w-3.5 h-3.5 text-amber-300"></i>
-        <span class="hidden lg:inline">Highlight</span>
+      <!-- Highlight (H) + 4 Pastel Colors -->
+      <button data-tool="highlight" title="Highlight Selected Text or Drag Box (H)"
+        class="tool-btn px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-700 hover:bg-white">
+        <i data-lucide="highlighter" class="w-3.5 h-3.5 text-amber-500"></i>
+        <span class="hidden xl:inline">Highlight</span>
       </button>
-
-      <!-- Highlight Color Swatches -->
-      <div id="highlight-colors" class="flex items-center gap-1 px-1.5 border-r border-slate-700">
-        <button data-color="yellow" title="Yellow Highlight"
-          class="color-swatch w-4 h-4 rounded-full bg-amber-300 ring-2 ring-white transition transform scale-110"></button>
-        <button data-color="green" title="Green Highlight"
-          class="color-swatch w-4 h-4 rounded-full bg-emerald-400 opacity-75 hover:opacity-100 transition"></button>
-        <button data-color="pink" title="Pink Highlight"
-          class="color-swatch w-4 h-4 rounded-full bg-pink-400 opacity-75 hover:opacity-100 transition"></button>
+      <div class="flex items-center gap-1 px-1.5 border-r border-slate-300">
+        <button data-color="yellow" title="Pastel Yellow"
+          class="color-swatch w-3.5 h-3.5 rounded-full bg-amber-300 ring-2 ring-slate-800 scale-110 transition"></button>
+        <button data-color="mint" title="Pastel Mint"
+          class="color-swatch w-3.5 h-3.5 rounded-full bg-emerald-300 opacity-75 hover:opacity-100 transition"></button>
+        <button data-color="pink" title="Pastel Pink"
+          class="color-swatch w-3.5 h-3.5 rounded-full bg-pink-300 opacity-75 hover:opacity-100 transition"></button>
+        <button data-color="sky" title="Pastel Sky"
+          class="color-swatch w-3.5 h-3.5 rounded-full bg-sky-300 opacity-75 hover:opacity-100 transition"></button>
       </div>
 
-      <!-- Checkmark Stamp -->
-      <button data-tool="check" title="Stamp Correct Checkmark ✓ (C)"
-        class="tool-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1 transition text-slate-300 hover:bg-slate-700 hover:text-white">
-        <span class="text-emerald-400 font-bold text-sm leading-none">✓</span>
-        <span class="hidden xl:inline">Correct</span>
+      <!-- Grading Stamps (S) + Stamp Type Selector -->
+      <button data-tool="stamp" title="Stamp Answer Mark (S)"
+        class="tool-btn px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-700 hover:bg-white">
+        <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i>
+        <span class="hidden xl:inline">Stamp</span>
       </button>
+      <div class="flex items-center gap-0.5 px-1 border-r border-slate-300">
+        <button data-stamp="check" title="Correct Checkmark ✓"
+          class="stamp-choice w-5 h-5 rounded text-xs font-bold flex items-center justify-center bg-emerald-100 text-emerald-700 ring-1 ring-emerald-500">✓</button>
+        <button data-stamp="cross" title="Incorrect Cross ✗"
+          class="stamp-choice w-5 h-5 rounded text-xs font-bold flex items-center justify-center text-rose-600 hover:bg-rose-100 opacity-70">✗</button>
+        <button data-stamp="review" title="Needs Review ?"
+          class="stamp-choice w-5 h-5 rounded text-xs font-bold flex items-center justify-center text-amber-600 hover:bg-amber-100 opacity-70">?</button>
+      </div>
 
-      <!-- Cross Stamp -->
-      <button data-tool="cross" title="Stamp Incorrect Cross ✗ (X)"
-        class="tool-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1 transition text-slate-300 hover:bg-slate-700 hover:text-white">
-        <span class="text-rose-400 font-bold text-sm leading-none">✗</span>
-        <span class="hidden xl:inline">Wrong</span>
-      </button>
-
-      <!-- Margin Note Pin -->
+      <!-- Margin Note (N) -->
       <button data-tool="note" title="Drop Margin Note Pin (N)"
-        class="tool-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-300 hover:bg-slate-700 hover:text-white">
-        <i data-lucide="message-square-plus" class="w-3.5 h-3.5 text-sky-400"></i>
-        <span class="hidden lg:inline">Note</span>
+        class="tool-btn px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-700 hover:bg-white">
+        <i data-lucide="message-square-plus" class="w-3.5 h-3.5 text-sky-600"></i>
+        <span class="hidden xl:inline">Note</span>
       </button>
 
-      <!-- Eraser -->
+      <!-- Eraser (E) -->
       <button data-tool="eraser" title="Erase Annotation (E)"
-        class="tool-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-300 hover:bg-slate-700 hover:text-white">
-        <i data-lucide="eraser" class="w-3.5 h-3.5 text-rose-300"></i>
+        class="tool-btn px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition text-slate-700 hover:bg-white">
+        <i data-lucide="eraser" class="w-3.5 h-3.5 text-rose-500"></i>
         <span class="hidden xl:inline">Erase</span>
       </button>
     </div>
 
-    <!-- Right: Split-Screen Toggle & Page Offset Calibration -->
+    <!-- Right: Ctrl+F Search Trigger, Index Status Pill, Page Offset & Split Mode -->
     <div class="flex items-center gap-2">
-      <!-- Book Page Offset Calibration -->
-      <div class="hidden sm:flex items-center gap-1.5 bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700 text-xs"
-           title="Set which PDF page corresponds to printed Book Page 1 (e.g., if Book Page 1 is on PDF Page 15, enter 15)">
-        <i data-lucide="hash" class="w-3.5 h-3.5 text-slate-400"></i>
-        <span class="text-slate-400">Book p.1 = PDF</span>
-        <input id="page-offset-input" type="number" min="1" value="1"
-          class="w-11 bg-slate-900 text-slate-100 text-center font-mono text-xs rounded px-1 py-0.5 border border-slate-700 focus:outline-none focus:border-indigo-500" />
+      <!-- Ctrl+F Search Button -->
+      <button id="btn-open-search" title="Full-Textbook Search (Ctrl+F / Cmd+F)"
+        class="bg-slate-100 hover:bg-slate-200/80 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition">
+        <i data-lucide="search" class="w-3.5 h-3.5 text-indigo-600"></i>
+        <span class="hidden md:inline">Find</span>
+        <kbd class="hidden sm:inline-block text-[10px] font-mono bg-white px-1 py-0.2 rounded border border-slate-300 text-slate-500">Ctrl+F</kbd>
+      </button>
+
+      <!-- Compact Indexer Performance Pill -->
+      <div id="index-status-pill" title="Background full-text search index status"
+        class="hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-mono tabular-nums text-slate-600">
+        <span id="index-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+        <span id="index-status-text">Idle</span>
       </div>
 
-      <!-- Single vs Split View Toggle -->
-      <div class="flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700">
-        <button id="btn-view-single" title="Single Page View"
-          class="px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition text-slate-300 hover:text-white">
+      <!-- Textbook Page Offset Input -->
+      <div class="hidden sm:flex items-center gap-1 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200 text-xs"
+           title="Calibrate printed Book Page 1 to its PDF page number">
+        <span class="text-slate-500 text-[11px]">Book p.1 = PDF</span>
+        <input id="page-offset-input" type="number" min="1" value="1"
+          class="w-11 bg-white text-slate-800 text-center font-mono tabular-nums text-xs rounded px-1 py-0.5 border border-slate-300 focus:outline-none focus:border-indigo-500" />
+      </div>
+
+      <!-- Single / Split Toggle -->
+      <div class="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+        <button id="btn-view-single" title="Single Pane View"
+          class="px-2 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition text-slate-600 hover:text-slate-900">
           <i data-lucide="square" class="w-3.5 h-3.5"></i>
           <span class="hidden md:inline">Single</span>
         </button>
-        <button id="btn-view-split" title="Side-by-Side Split View (Problems Left / Answers Right)"
-          class="px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition bg-indigo-600 text-white shadow-sm">
+        <button id="btn-view-split" title="Split View (Exercises Left / Answers Right)"
+          class="px-2 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition bg-indigo-600 text-white shadow-2xs">
           <i data-lucide="columns-2" class="w-3.5 h-3.5"></i>
-          <span class="hidden md:inline">Split View</span>
+          <span class="hidden md:inline">Split</span>
         </button>
       </div>
     </div>
   </header>
 
+  <!-- ==================== FLOATING CTRL+F SEARCH BAR & RESULTS POPOVER ==================== -->
+  <div id="search-popover" class="hidden fixed top-14 right-4 z-40 w-[390px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    <!-- Search Input Row -->
+    <div class="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5">
+      <i data-lucide="search" class="w-4 h-4 text-indigo-600 shrink-0 ml-1"></i>
+      <input id="search-input" type="text" placeholder="Search entire textbook (Enter / Shift+Enter)..."
+        class="flex-1 bg-transparent text-xs text-slate-900 placeholder-slate-400 focus:outline-none px-1 py-1" />
+
+      <!-- Case Sensitive Toggle (Aa) -->
+      <button id="btn-search-case" title="Case Sensitive (Aa)"
+        class="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition">
+        Aa
+      </button>
+
+      <!-- Whole Word Toggle (\b) -->
+      <button id="btn-search-word" title="Whole Word (\b)"
+        class="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition">
+        \b
+      </button>
+
+      <button id="btn-close-search" title="Close Search (Esc)"
+        class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <!-- Match Counter, Navigation & Indexing Progress -->
+    <div class="px-3 py-1.5 bg-white border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+      <div class="flex items-center gap-2">
+        <span id="search-counter" class="font-mono tabular-nums font-medium text-slate-700">0 matches</span>
+        <span id="search-indexing-badge" class="hidden text-indigo-600 font-mono tabular-nums"></span>
+      </div>
+      <div class="flex items-center gap-1">
+        <button id="btn-search-prev" title="Previous Match (Shift+Enter)"
+          class="p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-35">
+          <i data-lucide="chevron-up" class="w-3.5 h-3.5"></i>
+        </button>
+        <button id="btn-search-next" title="Next Match (Enter)"
+          class="p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-35">
+          <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Snippet Results List -->
+    <div id="search-results-list" class="max-h-72 overflow-y-auto divide-y divide-slate-100">
+      <div class="p-6 text-center text-xs text-slate-400">
+        Type any theorem, formula, or problem number to search across all pages.
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== MAIN WORKSPACE ==================== -->
   <div class="flex-1 flex overflow-hidden relative">
 
-    <!-- COLLAPSIBLE LEFT SIDEBAR: Bookmarks, Notes & JSON Backup -->
-    <aside id="sidebar" class="w-72 bg-white border-r border-slate-200 flex flex-col shrink-0 transition-all duration-200 z-20">
+    <!-- COLLAPSIBLE LEFT SIDEBAR -->
+    <aside id="sidebar" class="w-72 bg-white border-r border-slate-200 flex flex-col shrink-0 z-20">
       <!-- Sidebar Tabs -->
-      <div class="flex border-b border-slate-200 bg-slate-50/70 p-1 gap-1">
-        <button id="tab-bookmarks" class="sidebar-tab flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-sm border border-slate-200/80 flex items-center justify-center gap-1.5">
+      <div class="flex border-b border-slate-200 bg-slate-50 p-1 gap-1">
+        <button id="tab-bookmarks" class="flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex items-center justify-center gap-1">
           <i data-lucide="bookmark" class="w-3.5 h-3.5"></i>
           <span>Bookmarks</span>
-          <span id="badge-bookmarks" class="bg-indigo-100 text-indigo-700 px-1.5 py-0.2 rounded-full text-[10px]">0</span>
+          <span id="badge-bookmarks" class="bg-indigo-100 text-indigo-700 px-1.5 rounded-full text-[10px] tabular-nums">0</span>
         </button>
-        <button id="tab-notes" class="sidebar-tab flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1.5">
+        <button id="tab-notes" class="flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1">
           <i data-lucide="sticky-note" class="w-3.5 h-3.5"></i>
-          <span>Notes & Marks</span>
-          <span id="badge-notes" class="bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full text-[10px]">0</span>
+          <span>Notes &amp; Marks</span>
+          <span id="badge-notes" class="bg-slate-200 text-slate-700 px-1.5 rounded-full text-[10px] tabular-nums">0</span>
         </button>
       </div>
 
-      <!-- Tab Content: Bookmarks -->
+      <!-- Bookmarks Tab Panel -->
       <div id="panel-bookmarks" class="flex-1 overflow-y-auto p-3 space-y-2.5">
-        <div class="bg-indigo-50/70 border border-indigo-100 rounded-xl p-2.5 text-xs text-indigo-900">
-          <p class="font-medium flex items-center gap-1.5">
-            <i data-lucide="lightbulb" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i>
-            Answer-Checking Tip
+        <div class="bg-indigo-50/70 border border-indigo-100 rounded-xl p-2.5 text-xs text-indigo-950">
+          <p class="font-semibold flex items-center gap-1.5">
+            <i data-lucide="columns-2" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i>
+            Split Answer-Checking
           </p>
-          <p class="text-[11px] text-indigo-700/90 mt-1 leading-relaxed">
-            Pin your exercise set and the back-of-the-book answer key, then use <strong>Open Left</strong> &amp; <strong>Open Right</strong> to compare side-by-side.
+          <p class="text-[11px] text-indigo-800/90 mt-1 leading-relaxed">
+            Pin exercises and answer keys, then click <strong>L</strong> or <strong>R</strong> to load either pane instantaneously.
           </p>
         </div>
-
-        <div id="bookmarks-list" class="space-y-2">
-          <!-- Populated dynamically -->
-        </div>
+        <div id="bookmarks-list" class="space-y-2"></div>
       </div>
 
-      <!-- Tab Content: Notes & Marks -->
-      <div id="panel-notes" class="hidden flex-1 overflow-y-auto p-3 space-y-2.5">
-        <div id="notes-list" class="space-y-2">
-          <!-- Populated dynamically -->
+      <!-- Notes & Marks Tab Panel -->
+      <div id="panel-notes" class="hidden flex-1 overflow-y-auto p-3 space-y-3">
+        <!-- Quick Tally Bar -->
+        <div class="grid grid-cols-4 gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2 text-center">
+          <div>
+            <div id="tally-check" class="text-xs font-bold font-mono tabular-nums text-emerald-600">0</div>
+            <div class="text-[10px] text-slate-500">✓ Pass</div>
+          </div>
+          <div>
+            <div id="tally-cross" class="text-xs font-bold font-mono tabular-nums text-rose-600">0</div>
+            <div class="text-[10px] text-slate-500">✗ Miss</div>
+          </div>
+          <div>
+            <div id="tally-review" class="text-xs font-bold font-mono tabular-nums text-amber-600">0</div>
+            <div class="text-[10px] text-slate-500">? Review</div>
+          </div>
+          <div>
+            <div id="tally-hl" class="text-xs font-bold font-mono tabular-nums text-indigo-600">0</div>
+            <div class="text-[10px] text-slate-500">Highlights</div>
+          </div>
         </div>
+
+        <div id="notes-list" class="space-y-2"></div>
       </div>
 
-      <!-- Sidebar Footer: Export / Import JSON -->
+      <!-- Backup Footer -->
       <div class="p-3 border-t border-slate-200 bg-slate-50 space-y-2">
         <div class="flex items-center justify-between text-[11px] text-slate-500">
-          <span id="save-status-text" class="flex items-center gap-1">
+          <span id="save-status-text" class="flex items-center gap-1.5">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-            Auto-saved locally
+            IndexedDB synced
           </span>
-          <span id="stats-summary" class="font-mono">0✓ · 0✗</span>
+          <span id="stats-summary" class="font-mono tabular-nums">0✓ · 0✗ · 0?</span>
         </div>
         <div class="grid grid-cols-2 gap-1.5">
           <button id="btn-export-json" class="px-2 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition shadow-2xs">
@@ -344,23 +453,23 @@
       </div>
     </aside>
 
-    <!-- READER VIEWPORT CONTAINER (Single or Split-Screen Panes) -->
-    <main id="reader-container" class="flex-1 flex overflow-hidden relative bg-slate-200/70">
+    <!-- READER VIEWPORT CONTAINER -->
+    <main id="reader-container" class="flex-1 flex overflow-hidden relative bg-[#f4f5f7]">
 
       <!-- Empty State / Drag & Drop Overlay -->
-      <div id="empty-state" class="absolute inset-0 z-10 flex items-center justify-center p-6 bg-slate-100/95 backdrop-blur-xs">
+      <div id="empty-state" class="absolute inset-0 z-10 flex items-center justify-center p-6 bg-[#f4f5f7]/95 backdrop-blur-xs">
         <div id="drop-zone-box" class="max-w-lg w-full bg-white border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-2xl p-8 text-center shadow-sm transition">
           <div class="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-4">
-            <i data-lucide="book-open" class="w-7 h-7"></i>
+            <i data-lucide="zap" class="w-7 h-7"></i>
           </div>
-          <h2 class="text-lg font-semibold text-slate-900">Open an Academic Textbook PDF</h2>
+          <h2 class="text-lg font-bold text-slate-900">Instant-Load 600+ Page Textbook Reader</h2>
           <p class="text-sm text-slate-500 mt-1.5 leading-relaxed">
-            Drag &amp; drop any textbook PDF here, choose a local file, or load the built-in sample workbook to test split-screen answer checking right away.
+            Drop any large textbook PDF here. Streaming range-loading, DOM virtualization, and idle background indexing open huge PDFs in under a second with instant <kbd class="px-1.5 py-0.5 text-xs font-mono bg-slate-100 border border-slate-300 rounded">Ctrl+F</kbd> search.
           </p>
           <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
             <label class="cursor-pointer bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-xs">
               <i data-lucide="file-up" class="w-4 h-4"></i>
-              <span>Choose PDF File</span>
+              <span>Choose Textbook PDF</span>
               <input id="empty-file-input" type="file" accept="application/pdf" class="hidden" />
             </label>
             <button id="empty-sample-btn" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-xs">
@@ -368,51 +477,43 @@
               <span>Load Sample Workbook</span>
             </button>
           </div>
-          <p class="text-[11px] text-slate-400 mt-5">
-            100% private &amp; offline-capable — your PDFs and annotations stay strictly in your browser.
-          </p>
         </div>
       </div>
 
-      <!-- ==================== LEFT PANE ==================== -->
-      <section id="pane-left" class="flex flex-col h-full overflow-hidden bg-slate-200/80" style="width: 50%;">
-        <!-- Left Pane Sub-Header -->
-        <div class="bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs">
+      <!-- ==================== LEFT PANE (EXERCISES / PROBLEMS) ==================== -->
+      <section id="pane-left" class="flex flex-col h-full overflow-hidden bg-[#f4f5f7]" style="width: 50%;">
+        <div class="bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div class="flex items-center gap-1.5">
-            <span class="text-[11px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">Left</span>
-            <button data-pane="left" data-action="prev" title="Previous Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-40">
+            <span class="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">Left</span>
+            <button data-pane="left" data-action="prev" title="Previous Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="chevron-left" class="w-4 h-4"></i>
             </button>
             <div class="flex items-center gap-1 text-xs">
-              <input id="left-page-input" type="number" min="1" value="1"
-                class="w-12 text-center font-mono bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
-              <span class="text-slate-400">/ <span id="left-total-pages">0</span></span>
+              <input id="left-page-input" type="text" value="1" title="Enter PDF page (e.g. 42) or Book page (e.g. b12)"
+                class="w-12 text-center font-mono tabular-nums bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
+              <span class="text-slate-400 tabular-nums">/ <span id="left-total-pages">0</span></span>
             </div>
-            <button data-pane="left" data-action="next" title="Next Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-40">
+            <button data-pane="left" data-action="next" title="Next Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="chevron-right" class="w-4 h-4"></i>
             </button>
-            <span id="left-book-page-badge" class="hidden sm:inline-block text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded" title="Printed Textbook Page">
+            <span id="left-book-page-badge" class="hidden sm:inline-block text-[11px] font-mono tabular-nums text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
               Book p.1
             </span>
           </div>
 
           <div class="flex items-center gap-1">
-            <!-- Zoom Controls -->
             <button data-pane="left" data-action="zoom-out" title="Zoom Out" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="minus" class="w-3.5 h-3.5"></i>
             </button>
-            <span id="left-zoom-label" class="text-xs font-mono w-11 text-center text-slate-700">100%</span>
+            <span id="left-zoom-label" class="text-xs font-mono tabular-nums w-11 text-center text-slate-700">100%</span>
             <button data-pane="left" data-action="zoom-in" title="Zoom In" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="plus" class="w-3.5 h-3.5"></i>
             </button>
-            <button data-pane="left" data-action="fit-width" title="Fit Page to Pane Width" class="pane-ctrl px-1.5 py-0.5 rounded hover:bg-slate-100 text-[11px] font-medium text-slate-600 border border-slate-200">
+            <button data-pane="left" data-action="fit-width" title="Fit Width" class="pane-ctrl px-1.5 py-0.5 rounded hover:bg-slate-100 text-[11px] font-medium text-slate-600 border border-slate-200">
               Fit
             </button>
-
             <div class="h-4 w-px bg-slate-200 mx-1"></div>
-
-            <!-- Bookmark Current Left Page -->
-            <button data-pane="left" data-action="bookmark" title="Bookmark Current Page"
+            <button data-pane="left" data-action="bookmark" title="Bookmark Current Left Page"
               class="pane-ctrl px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium flex items-center gap-1 transition">
               <i data-lucide="bookmark-plus" class="w-3.5 h-3.5 text-amber-600"></i>
               <span class="hidden sm:inline">Bookmark</span>
@@ -420,54 +521,49 @@
           </div>
         </div>
 
-        <!-- Left Scrollable PDF Page Stack -->
-        <div id="left-scroll-container" class="flex-1 overflow-y-auto overflow-x-auto p-4 relative">
-          <div id="left-pages-stack" class="min-w-full flex flex-col items-center"></div>
+        <!-- Virtualized Scroll Viewport -->
+        <div id="left-scroll-container" class="flex-1 overflow-y-auto overflow-x-auto relative">
+          <div id="left-virtual-spacer" class="relative mx-auto"></div>
         </div>
       </section>
 
-      <!-- DRAGGABLE VERTICAL SPLIT DIVIDER -->
+      <!-- DRAGGABLE SPLIT DIVIDER -->
       <div id="split-divider" title="Drag to resize panes"></div>
 
-      <!-- ==================== RIGHT PANE ==================== -->
-      <section id="pane-right" class="flex flex-col h-full overflow-hidden bg-slate-200/80" style="width: 50%;">
-        <!-- Right Pane Sub-Header -->
-        <div class="bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs">
+      <!-- ==================== RIGHT PANE (ANSWER KEY / REFERENCE) ==================== -->
+      <section id="pane-right" class="flex flex-col h-full overflow-hidden bg-[#f4f5f7]" style="width: 50%;">
+        <div class="bg-white border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div class="flex items-center gap-1.5">
-            <span class="text-[11px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/70">Right</span>
-            <button data-pane="right" data-action="prev" title="Previous Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-40">
+            <span class="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Right</span>
+            <button data-pane="right" data-action="prev" title="Previous Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="chevron-left" class="w-4 h-4"></i>
             </button>
             <div class="flex items-center gap-1 text-xs">
-              <input id="right-page-input" type="number" min="1" value="1"
-                class="w-12 text-center font-mono bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
-              <span class="text-slate-400">/ <span id="right-total-pages">0</span></span>
+              <input id="right-page-input" type="text" value="1" title="Enter PDF page (e.g. 618) or Book page (e.g. b590)"
+                class="w-12 text-center font-mono tabular-nums bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
+              <span class="text-slate-400 tabular-nums">/ <span id="right-total-pages">0</span></span>
             </div>
-            <button data-pane="right" data-action="next" title="Next Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-40">
+            <button data-pane="right" data-action="next" title="Next Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="chevron-right" class="w-4 h-4"></i>
             </button>
-            <span id="right-book-page-badge" class="hidden sm:inline-block text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded" title="Printed Textbook Page">
+            <span id="right-book-page-badge" class="hidden sm:inline-block text-[11px] font-mono tabular-nums text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
               Book p.1
             </span>
           </div>
 
           <div class="flex items-center gap-1">
-            <!-- Zoom Controls -->
             <button data-pane="right" data-action="zoom-out" title="Zoom Out" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="minus" class="w-3.5 h-3.5"></i>
             </button>
-            <span id="right-zoom-label" class="text-xs font-mono w-11 text-center text-slate-700">100%</span>
+            <span id="right-zoom-label" class="text-xs font-mono tabular-nums w-11 text-center text-slate-700">100%</span>
             <button data-pane="right" data-action="zoom-in" title="Zoom In" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="plus" class="w-3.5 h-3.5"></i>
             </button>
-            <button data-pane="right" data-action="fit-width" title="Fit Page to Pane Width" class="pane-ctrl px-1.5 py-0.5 rounded hover:bg-slate-100 text-[11px] font-medium text-slate-600 border border-slate-200">
+            <button data-pane="right" data-action="fit-width" title="Fit Width" class="pane-ctrl px-1.5 py-0.5 rounded hover:bg-slate-100 text-[11px] font-medium text-slate-600 border border-slate-200">
               Fit
             </button>
-
             <div class="h-4 w-px bg-slate-200 mx-1"></div>
-
-            <!-- Bookmark Current Right Page -->
-            <button data-pane="right" data-action="bookmark" title="Bookmark Current Page"
+            <button data-pane="right" data-action="bookmark" title="Bookmark Current Right Page"
               class="pane-ctrl px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium flex items-center gap-1 transition">
               <i data-lucide="bookmark-plus" class="w-3.5 h-3.5 text-amber-600"></i>
               <span class="hidden sm:inline">Bookmark</span>
@@ -475,19 +571,19 @@
           </div>
         </div>
 
-        <!-- Right Scrollable PDF Page Stack -->
-        <div id="right-scroll-container" class="flex-1 overflow-y-auto overflow-x-auto p-4 relative">
-          <div id="right-pages-stack" class="min-w-full flex flex-col items-center"></div>
+        <!-- Virtualized Scroll Viewport -->
+        <div id="right-scroll-container" class="flex-1 overflow-y-auto overflow-x-auto relative">
+          <div id="right-virtual-spacer" class="relative mx-auto"></div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- ==================== CUSTOM MODAL: ADD BOOKMARK ==================== -->
-  <div id="bookmark-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
+  <!-- ==================== MODAL: SAVE BOOKMARK ==================== -->
+  <div id="bookmark-modal" class="hidden fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-sm w-full p-5">
-      <div class="flex items-center justify-between mb-3">
-        <h3 class="text-sm font-semibold text-slate-900 flex items-center gap-2">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
           <i data-lucide="bookmark-plus" class="w-4 h-4 text-amber-500"></i>
           Save Page Bookmark
         </h3>
@@ -495,23 +591,21 @@
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
-      <p id="bookmark-modal-subtitle" class="text-xs text-slate-500 mb-3">PDF Page 1 (Book Page 1)</p>
-      <label class="block text-xs font-medium text-slate-700 mb-1">Bookmark Label</label>
-      <input id="bookmark-label-input" type="text" placeholder="e.g., Ch. 4 Exercises or Answer Key"
+      <p id="bookmark-modal-subtitle" class="text-xs text-slate-500 mb-3">PDF Page 1</p>
+      <input id="bookmark-label-input" type="text" placeholder="e.g., Ch. 4 Problem Set or Appendix A Answers"
         class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500 mb-4" />
       <div class="flex justify-end gap-2">
         <button id="cancel-bookmark-btn" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
-        <button id="confirm-bookmark-btn" class="px-3.5 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-2xs">Save Bookmark</button>
+        <button id="confirm-bookmark-btn" class="px-3.5 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg">Save Bookmark</button>
       </div>
     </div>
   </div>
 
-  <!-- ==================== CUSTOM MODAL: MARGIN NOTE EDITOR ==================== -->
-  <div id="note-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
+  <!-- ==================== MODAL: MARGIN NOTE EDITOR ==================== -->
+  <div id="note-modal" class="hidden fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-5">
       <div class="flex items-center justify-between mb-2">
-        <h3 id="note-modal-title" class="text-sm font-semibold text-slate-900 flex items-center gap-2">
-          <span class="w-5 h-5 rounded-full bg-sky-600 text-white text-[11px] font-bold flex items-center justify-center">1</span>
+        <h3 id="note-modal-title" class="text-sm font-bold text-slate-900 flex items-center gap-2">
           Margin Note
         </h3>
         <button id="close-note-modal" class="text-slate-400 hover:text-slate-600">
@@ -519,120 +613,147 @@
         </button>
       </div>
       <p id="note-modal-meta" class="text-xs text-slate-500 mb-3">Page 1</p>
-      <textarea id="note-textarea" rows="4" placeholder="Write your solution steps, formula reminder, or correction note..."
+      <textarea id="note-textarea" rows="4" placeholder="Write worked solution steps, theorem reminders, or error corrections..."
         class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500 mb-4 resize-none"></textarea>
       <div class="flex items-center justify-between">
         <button id="delete-note-btn" class="px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 rounded-lg flex items-center gap-1">
           <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-          <span>Delete Note</span>
+          <span>Delete</span>
         </button>
         <div class="flex gap-2">
           <button id="cancel-note-btn" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
-          <button id="save-note-btn" class="px-3.5 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-2xs">Save Note</button>
+          <button id="save-note-btn" class="px-3.5 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg">Save Note</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ==================== TOAST NOTIFICATION ==================== -->
+  <!-- ==================== TOAST CONTAINER ==================== -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <!-- ==================== APPLICATION ENGINE ==================== -->
   <script>
-    // Configure PDF.js Worker
+    // Configure PDF.js Worker v3.11.174
     pdfjsLib.GlobalWorkerOptions.workerSrc =
       'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
+    const PAGE_GAP = 18;
+    const OVERSCAN = 1;
+
+    const HIGHLIGHT_COLORS = {
+      yellow: 'rgba(253, 224, 71, 0.45)',
+      mint: 'rgba(110, 231, 183, 0.45)',
+      pink: 'rgba(249, 168, 212, 0.48)',
+      sky: 'rgba(125, 211, 252, 0.48)',
+    };
+
     /**
-     * Global Application State
+     * Global State
      */
     const state = {
       pdfDoc: null,
-      fileKey: null,       // Unique key: `${fileName}_${byteLength}`
+      activeBlobUrl: null,
+      fileKey: null,
       fileName: '',
       totalPages: 0,
-      pageDimensions: [],  // Array of { width, height } at scale 1.0 for each page (1-indexed via pageNum - 1)
-      viewMode: 'split',   // 'split' | 'single'
+
+      // Lazy page dimensions (typed Float32Arrays for near-zero memory overhead on 1000+ pages)
+      baseWidths: null,
+      baseHeights: null,
+      pageMeasured: null, // Uint8Array(totalPages + 1) -> 1 if exact size measured
+
+      // Workspace UI
+      viewMode: 'split',
       sidebarOpen: true,
-      activeSidebarTab: 'bookmarks', // 'bookmarks' | 'notes'
+      activeSidebarTab: 'bookmarks',
 
-      // Active Annotation Tool
-      activeTool: 'select', // 'select' | 'highlight' | 'check' | 'cross' | 'note' | 'eraser'
-      highlightColor: 'yellow', // 'yellow' | 'green' | 'pink'
+      // Annotation Tools
+      activeTool: 'select',      // 'select' | 'highlight' | 'stamp' | 'note' | 'eraser'
+      highlightColor: 'yellow',  // 'yellow' | 'mint' | 'pink' | 'sky'
+      stampType: 'check',        // 'check' | 'cross' | 'review'
 
-      // Per-Pane State
+      // Dual-Pane Virtualized Scrollers
       panes: {
         left: {
           currentPage: 1,
           zoom: 1.0,
-          renderedPages: new Set(),
-          renderingPages: new Set(),
-          observer: null,
+          cumulativeTops: null,
+          totalHeight: 0,
+          mountedSlots: new Map(), // pageNum -> { el, canvas, renderTask, hiDpiDone }
+          isScrolling: false,
+          scrollIdleTimer: null,
+          rafPending: false,
         },
         right: {
           currentPage: 1,
           zoom: 1.0,
-          renderedPages: new Set(),
-          renderingPages: new Set(),
-          observer: null,
+          cumulativeTops: null,
+          totalHeight: 0,
+          mountedSlots: new Map(),
+          isScrolling: false,
+          scrollIdleTimer: null,
+          rafPending: false,
         },
       },
 
-      // Persistent Document Study Data
+      // Persistent Study Data (stored in IndexedDB per textbook)
       studyData: {
-        pageOffset: 1,     // PDF page number where printed Book Page 1 starts
-        bookmarks: [],     // [{ id, label, page }]
-        highlights: [],    // [{ id, page, color, rects: [{ x, y, w, h }] }] (normalized 0..1)
-        stamps: [],        // [{ id, page, type: 'check'|'cross', x, y }] (normalized 0..1)
-        notes: [],         // [{ id, page, x, y, text }] (normalized 0..1)
+        pageOffset: 1,
+        lastLeftPage: 1,
+        lastRightPage: 1,
+        leftZoom: null,
+        rightZoom: null,
+        bookmarks: [],   // [{ id, label, page }]
+        highlights: [],  // [{ id, page, color, rects: [{ x, y, w, h }] }]
+        stamps: [],      // [{ id, page, type, x, y }]
+        notes: [],       // [{ id, page, x, y, text }]
       },
 
-      // Modal Editing State
+      // Full-Text Search & Incremental Background Indexer
+      search: {
+        isOpen: false,
+        query: '',
+        caseSensitive: false,
+        wholeWord: false,
+        pageTexts: [],        // Array indexed by pageNum (1..totalPages) of normalized page strings
+        indexedFlags: null,   // Uint8Array(totalPages + 1) -> 1 if page text extracted
+        indexedCount: 0,
+        indexerRunning: false,
+        indexerSessionId: 0,
+        matches: [],          // [{ page, matchIndexOnPage, snippetBefore, snippetMatch, snippetAfter }]
+        activeMatchIdx: -1,
+        pageBoxCache: new Map(), // `${pageNum}_${query}_${case}_${word}` -> [{ x, y, w, h }]
+      },
+
       pendingBookmarkPage: null,
       editingNoteId: null,
     };
 
-    const HIGHLIGHT_STYLES = {
-      yellow: 'rgba(253, 224, 71, 0.42)',
-      green: 'rgba(110, 231, 183, 0.42)',
-      pink: 'rgba(249, 168, 212, 0.45)',
-    };
+    // ==================== INDEXEDDB STORAGE ENGINE ====================
+    const DB_NAME = 'ScholarSplitTurboDB';
+    const DB_VERSION = 1;
 
-    // ==================== INDEXEDDB HELPER (Cache Last PDF Bytes) ====================
-    const IDB_NAME = 'ScholarSplitDB';
-    const IDB_STORE = 'pdfCache';
-
-    function openIDB() {
+    function openDatabase() {
       return new Promise((resolve, reject) => {
-        const req = indexedDB.open(IDB_NAME, 1);
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
-          if (!db.objectStoreNames.contains(IDB_STORE)) {
-            db.createObjectStore(IDB_STORE);
-          }
+          if (!db.objectStoreNames.contains('studyData')) db.createObjectStore('studyData');
+          if (!db.objectStoreNames.contains('textIndex')) db.createObjectStore('textIndex');
+          if (!db.objectStoreNames.contains('lastFile')) db.createObjectStore('lastFile');
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
     }
 
-    async function cachePdfInIDB(fileName, arrayBuffer) {
+    async function idbGet(storeName, key) {
       try {
-        const db = await openIDB();
-        const tx = db.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put({ fileName, buffer: arrayBuffer }, 'lastOpenedPdf');
-      } catch (err) {
-        console.warn('IndexedDB cache skipped:', err);
-      }
-    }
-
-    async function loadCachedPdfFromIDB() {
-      try {
-        const db = await openIDB();
+        const db = await openDatabase();
         return new Promise((resolve) => {
-          const tx = db.transaction(IDB_STORE, 'readonly');
-          const req = tx.objectStore(IDB_STORE).get('lastOpenedPdf');
-          req.onsuccess = () => resolve(req.result || null);
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).get(key);
+          req.onsuccess = () => resolve(req.result ?? null);
           req.onerror = () => resolve(null);
         });
       } catch {
@@ -640,448 +761,532 @@
       }
     }
 
-    // ==================== LOCALSTORAGE PERSISTENCE ====================
-    function saveStudyData() {
-      if (!state.fileKey) return;
+    async function idbPut(storeName, key, value) {
       try {
-        localStorage.setItem(`scholarsplit_${state.fileKey}`, JSON.stringify(state.studyData));
-        const statusEl = document.getElementById('save-status-text');
-        if (statusEl) {
-          statusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Saved just now`;
-        }
-      } catch (err) {
-        console.error('Failed to save annotations:', err);
+        const db = await openDatabase();
+        return new Promise((resolve) => {
+          const tx = db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).put(value, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch {
+        return false;
       }
-      updateSidebarUI();
     }
 
-    function loadStudyData(fileKey) {
-      try {
-        const raw = localStorage.getItem(`scholarsplit_${fileKey}`);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          state.studyData = {
-            pageOffset: parsed.pageOffset || 1,
-            bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
-            highlights: Array.isArray(parsed.highlights) ? parsed.highlights : [],
-            stamps: Array.isArray(parsed.stamps) ? parsed.stamps : [],
-            notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-          };
-          return true;
+    let saveStudyDebounce = null;
+    function scheduleSaveStudyData() {
+      if (!state.fileKey) return;
+      updateSidebarUI();
+      clearTimeout(saveStudyDebounce);
+      saveStudyDebounce = setTimeout(async () => {
+        state.studyData.lastLeftPage = state.panes.left.currentPage;
+        state.studyData.lastRightPage = state.panes.right.currentPage;
+        state.studyData.leftZoom = state.panes.left.zoom;
+        state.studyData.rightZoom = state.panes.right.zoom;
+        await idbPut('studyData', state.fileKey, state.studyData);
+        const statusEl = document.getElementById('save-status-text');
+        if (statusEl) {
+          statusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Saved to IndexedDB`;
         }
-      } catch (err) {
-        console.warn('Could not parse saved study data:', err);
-      }
-      state.studyData = {
-        pageOffset: 1,
-        bookmarks: [],
-        highlights: [],
-        stamps: [],
-        notes: [],
-      };
-      return false;
+      }, 250);
     }
 
     // ==================== TOAST NOTIFICATIONS ====================
-    function showToast(message, type = 'info') {
+    function showToast(msg, type = 'info') {
       const container = document.getElementById('toast-container');
-      const toast = document.createElement('div');
-      const colors = {
+      const el = document.createElement('div');
+      const theme = {
         info: 'bg-slate-900 text-white border-slate-700',
         success: 'bg-emerald-900 text-emerald-50 border-emerald-700',
         warn: 'bg-amber-900 text-amber-50 border-amber-700',
-      };
-      toast.className = `px-3.5 py-2 rounded-xl text-xs font-medium border shadow-lg transition-all duration-200 ${colors[type] || colors.info}`;
-      toast.textContent = message;
-      container.appendChild(toast);
+      }[type] || 'bg-slate-900 text-white border-slate-700';
+      el.className = `px-3.5 py-2 rounded-xl text-xs font-medium border shadow-lg transition-all duration-200 ${theme}`;
+      el.textContent = msg;
+      container.appendChild(el);
       setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateY(6px)';
-        setTimeout(() => toast.remove(), 220);
-      }, 2600);
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(6px)';
+        setTimeout(() => el.remove(), 220);
+      }, 2400);
     }
 
-    // ==================== BUILT-IN SAMPLE WORKBOOK GENERATOR ====================
-    function generateSampleTextbookBuffer() {
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+    // ==================== ZERO-DEPENDENCY SAMPLE TEXTBOOK PDF BUILDER ====================
+    function buildSampleTextbookBlob() {
+      const pagesContent = [
+        // Page 1: Cover & TOC
+        [
+          'BT /F2 20 Tf 54 720 Td (CALCULUS & LINEAR ALGEBRA WORKBOOK) Tj ET',
+          'BT /F1 11 Tf 54 696 Td (Academic Problem-Solving Edition  |  Split-Screen Study Guide) Tj ET',
+          'BT /F2 13 Tf 54 645 Td (Table of Contents) Tj ET',
+          'BT /F1 11 Tf 54 620 Td (PDF Page 1  ........................................  Cover & Quick Start Guide) Tj ET',
+          'BT /F1 11 Tf 54 598 Td (PDF Page 2  (Book p. 1)  .......................  Chapter 1: Derivatives & Chain Rule Exercises) Tj ET',
+          'BT /F1 11 Tf 54 576 Td (PDF Page 3  (Book p. 2)  .......................  Chapter 2: Integrals & Eigenvalues Exercises) Tj ET',
+          'BT /F1 11 Tf 54 554 Td (PDF Page 4  (Book p. 3)  .......................  Appendix A: Complete Answer Key) Tj ET',
+          'BT /F2 11 Tf 54 495 Td (Try Ctrl+F / Cmd+F right now: search for "eigenvalues" or "chain rule") Tj ET',
+        ].join('\n'),
 
-      // Page 1: Cover & Table of Contents
-      doc.setFillColor(30, 41, 59);
-      doc.rect(0, 0, 612, 160, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(24);
-      doc.text('CALCULUS & LINEAR ALGEBRA', 48, 72);
-      doc.setFontSize(13);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(203, 213, 225);
-      doc.text('Problem-Solving Workbook & Solutions Manual (Sample Edition)', 48, 100);
+        // Page 2: Chapter 1 Exercises (Book Page 1)
+        [
+          'BT /F2 16 Tf 54 730 Td (Chapter 1: Derivatives & Chain Rule Exercises) Tj ET',
+          'BT /F1 10 Tf 54 710 Td (Printed Book Page 1  |  Compare with Answer Key on PDF Page 4) Tj ET',
+          'BT /F2 11 Tf 54 665 Td (1.1  Differentiate  f(x) = 4x^3 - 7x^2 + 5x - 9.) Tj ET',
+          'BT /F1 10 Tf 72 642 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 595 Td (1.2  Apply the product rule to  g(x) = (2x + 1) * sin(x).) Tj ET',
+          'BT /F1 10 Tf 72 572 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 525 Td (1.3  Use the chain rule to find dy/dx when  y = (3x^2 + 4)^5.) Tj ET',
+          'BT /F1 10 Tf 72 502 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 455 Td (1.4  Find the tangent slope of  h(x) = e^(2x)  at  x = 0.) Tj ET',
+          'BT /F1 10 Tf 72 432 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 385 Td (1.5  Evaluate the trigonometric limit:  lim (x -> 0) [ sin(5x) / x ].) Tj ET',
+          'BT /F1 10 Tf 72 362 Td (Work: ____________________________________________________) Tj ET',
+        ].join('\n'),
 
-      doc.setTextColor(30, 41, 59);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.text('Table of Contents & Study Guide', 48, 210);
+        // Page 3: Chapter 2 Exercises (Book Page 2)
+        [
+          'BT /F2 16 Tf 54 730 Td (Chapter 2: Definite Integrals & Linear Algebra) Tj ET',
+          'BT /F1 10 Tf 54 710 Td (Printed Book Page 2  |  Compare with Answer Key on PDF Page 4) Tj ET',
+          'BT /F2 11 Tf 54 665 Td (2.1  Evaluate the definite integral from 0 to 3 of  (2x + 4) dx.) Tj ET',
+          'BT /F1 10 Tf 72 642 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 595 Td (2.2  Find the general antiderivative of  6x^2 - cos(x).) Tj ET',
+          'BT /F1 10 Tf 72 572 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 525 Td (2.3  Compute the determinant of matrix  A = [[4, 3], [2, 5]].) Tj ET',
+          'BT /F1 10 Tf 72 502 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 455 Td (2.4  Solve the linear system:  2x + y = 10  and  x - y = 2.) Tj ET',
+          'BT /F1 10 Tf 72 432 Td (Work: ____________________________________________________) Tj ET',
+          'BT /F2 11 Tf 54 385 Td (2.5  Find the eigenvalues of the diagonal matrix  D = [[7, 0], [0, -3]].) Tj ET',
+          'BT /F1 10 Tf 72 362 Td (Work: ____________________________________________________) Tj ET',
+        ].join('\n'),
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(11);
-      const tocLines = [
-        'PDF Page 1  ........................................  Cover & Table of Contents',
-        'PDF Page 2 (Book p. 1)  ........................  Chapter 1: Derivatives & Chain Rule Exercises',
-        'PDF Page 3 (Book p. 2)  ........................  Chapter 2: Definite Integrals & Linear Systems',
-        'PDF Page 4 (Book p. 3)  ........................  Appendix A: Complete Answer Key & Hints',
+        // Page 4: Appendix A Answer Key (Book Page 3)
+        [
+          'BT /F2 16 Tf 54 730 Td (Appendix A: Complete Answer Key) Tj ET',
+          'BT /F1 10 Tf 54 710 Td (Printed Book Page 3  |  Keep open in Right Pane while grading Left Pane) Tj ET',
+          'BT /F2 12 Tf 54 668 Td (Chapter 1 Solutions: Derivatives & Chain Rule) Tj ET',
+          'BT /F1 11 Tf 64 644 Td (1.1   f\'(x) = 12x^2 - 14x + 5) Tj ET',
+          'BT /F1 11 Tf 64 622 Td (1.2   g\'(x) = 2*sin(x) + (2x + 1)*cos(x)) Tj ET',
+          'BT /F1 11 Tf 64 600 Td (1.3   dy/dx = 30x * (3x^2 + 4)^4  via chain rule) Tj ET',
+          'BT /F1 11 Tf 64 578 Td (1.4   h\'(0) = 2) Tj ET',
+          'BT /F1 11 Tf 64 556 Td (1.5   Limit = 5) Tj ET',
+          'BT /F2 12 Tf 54 505 Td (Chapter 2 Solutions: Definite Integrals & Linear Algebra) Tj ET',
+          'BT /F1 11 Tf 64 481 Td (2.1   [x^2 + 4x] from 0 to 3 = 21) Tj ET',
+          'BT /F1 11 Tf 64 459 Td (2.2   2x^3 - sin(x) + C) Tj ET',
+          'BT /F1 11 Tf 64 437 Td (2.3   det(A) = 20 - 6 = 14) Tj ET',
+          'BT /F1 11 Tf 64 415 Td (2.4   Solution: x = 4, y = 2) Tj ET',
+          'BT /F1 11 Tf 64 393 Td (2.5   Eigenvalues of D are lambda_1 = 7 and lambda_2 = -3) Tj ET',
+        ].join('\n'),
       ];
-      tocLines.forEach((line, i) => {
-        doc.text(line, 48, 245 + i * 24);
+
+      // Construct minimal valid PDF 1.4 byte stream
+      const objects = [];
+      objects.push('1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj');
+      const pageRefs = pagesContent.map((_, i) => `${5 + i * 2} 0 R`).join(' ');
+      objects.push(`2 0 obj << /Type /Pages /Kids [${pageRefs}] /Count ${pagesContent.length} >> endobj`);
+      objects.push('3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj');
+      objects.push('4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj');
+
+      pagesContent.forEach((streamText, idx) => {
+        const pageObjNum = 5 + idx * 2;
+        const contentObjNum = 6 + idx * 2;
+        objects.push(
+          `${pageObjNum} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjNum} 0 R >> endobj`
+        );
+        objects.push(
+          `${contentObjNum} 0 obj << /Length ${streamText.length} >> stream\n${streamText}\nendstream endobj`
+        );
       });
 
-      doc.setFillColor(241, 245, 249);
-      doc.roundedRect(48, 370, 516, 110, 8, 8, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.text('How to Test ScholarSplit with This Sample Workbook:', 64, 396);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(10);
-      doc.text('1. Notice the Right Pane is already opened to the Answer Key (Page 4) while the Left Pane shows Page 2.', 64, 418);
-      doc.text('2. Select the Checkmark (✓) or Cross (✗) stamp tool in the top toolbar to grade your answers.', 64, 436);
-      doc.text('3. Use the Highlighter tool on key theorems, or click anywhere with the Note tool to leave margin notes.', 64, 454);
+      let pdf = '%PDF-1.4\n';
+      const offsets = [0];
+      for (const obj of objects) {
+        offsets.push(pdf.length);
+        pdf += obj + '\n';
+      }
+      const xrefPos = pdf.length;
+      pdf += `xref\n0 ${objects.length + 1}\n`;
+      pdf += '0000000000 65535 f \n';
+      for (let i = 1; i <= objects.length; i++) {
+        pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      }
+      pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
 
-      // Page 2: Chapter 1 Exercises (Book Page 1)
-      doc.addPage();
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.setTextColor(15, 23, 42);
-      doc.text('Chapter 1: Derivatives & Chain Rule Practice', 48, 60);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 116, 139);
-      doc.text('Printed Book Page 1  |  Check answers on PDF Page 4', 48, 78);
-      doc.line(48, 88, 564, 88);
-
-      doc.setTextColor(30, 41, 59);
-      doc.setFontSize(11);
-      const ch1Problems = [
-        { q: '1.1  Find the first derivative of  f(x) = 4x^3 - 7x^2 + 5x - 9.', space: 75 },
-        { q: '1.2  Apply the product rule to differentiate  g(x) = (2x + 1) * sin(x).', space: 75 },
-        { q: '1.3  Use the chain rule to find dy/dx when  y = (3x^2 + 4)^5.', space: 75 },
-        { q: '1.4  Determine the slope of the tangent line to  h(x) = e^(2x)  at  x = 0.', space: 75 },
-        { q: '1.5  Evaluate the limit:  lim (x -> 0) [ sin(5x) / x ].', space: 75 },
-        { q: '1.6  Find the critical points of  p(x) = x^3 - 3x^2 - 9x + 2  on [-2, 4].', space: 75 },
-      ];
-      let yPos = 120;
-      ch1Problems.forEach((item) => {
-        doc.setFont('helvetica', 'bold');
-        doc.text(item.q, 54, yPos);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(148, 163, 184);
-        doc.text('Work area: ____________________________________________________________', 72, yPos + 28);
-        doc.setTextColor(30, 41, 59);
-        yPos += item.space;
-      });
-
-      // Page 3: Chapter 2 Exercises (Book Page 2)
-      doc.addPage();
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.setTextColor(15, 23, 42);
-      doc.text('Chapter 2: Definite Integrals & Matrix Systems', 48, 60);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 116, 139);
-      doc.text('Printed Book Page 2  |  Check answers on PDF Page 4', 48, 78);
-      doc.line(48, 88, 564, 88);
-
-      doc.setTextColor(30, 41, 59);
-      doc.setFontSize(11);
-      const ch2Problems = [
-        { q: '2.1  Evaluate the definite integral:  ∫ from 0 to 3 of (2x + 4) dx.', space: 85 },
-        { q: '2.2  Find the antiderivative:  ∫ (6x^2 - cos(x)) dx.', space: 85 },
-        { q: '2.3  Compute the determinant of the 2x2 matrix  A = [[4, 3], [2, 5]].', space: 85 },
-        { q: '2.4  Solve the linear system:   2x + y = 10   and   x - y = 2.', space: 85 },
-        { q: '2.5  Find the eigenvalues of the diagonal matrix  D = [[7, 0], [0, -3]].', space: 85 },
-      ];
-      yPos = 125;
-      ch2Problems.forEach((item) => {
-        doc.setFont('helvetica', 'bold');
-        doc.text(item.q, 54, yPos);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(148, 163, 184);
-        doc.text('Work area: ____________________________________________________________', 72, yPos + 30);
-        doc.setTextColor(30, 41, 59);
-        yPos += item.space;
-      });
-
-      // Page 4: Appendix A - Answer Key (Book Page 3)
-      doc.addPage();
-      doc.setFillColor(236, 253, 245);
-      doc.rect(0, 0, 612, 95, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.setTextColor(6, 95, 70);
-      doc.text('Appendix A: Official Answer Key', 48, 52);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'normal');
-      doc.text('Printed Book Page 3  |  Keep open in Right Pane while solving problems on Left Pane', 48, 72);
-
-      doc.setTextColor(15, 23, 42);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
-      doc.text('Chapter 1 Solutions (Derivatives & Chain Rule)', 48, 128);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(10.5);
-      const ans1 = [
-        '1.1   f\'(x) = 12x^2 - 14x + 5',
-        '1.2   g\'(x) = 2*sin(x) + (2x + 1)*cos(x)',
-        '1.3   dy/dx = 5(3x^2 + 4)^4 * (6x) = 30x(3x^2 + 4)^4',
-        '1.4   h\'(x) = 2e^(2x)  =>  h\'(0) = 2',
-        '1.5   Limit = 5   (using lim u->0 sin(u)/u = 1 with u = 5x)',
-        '1.6   p\'(x) = 3(x - 3)(x + 1) = 0  =>  Critical points at x = -1 and x = 3',
-      ];
-      ans1.forEach((line, idx) => doc.text(line, 56, 152 + idx * 24));
-
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
-      doc.text('Chapter 2 Solutions (Integrals & Matrices)', 48, 325);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(10.5);
-      const ans2 = [
-        '2.1   [x^2 + 4x] evaluated from 0 to 3 = (9 + 12) - 0 = 21',
-        '2.2   2x^3 - sin(x) + C',
-        '2.3   det(A) = (4)(5) - (3)(2) = 20 - 6 = 14',
-        '2.4   Adding equations gives 3x = 12 => x = 4, y = 2  (4, 2)',
-        '2.5   Eigenvalues are the diagonal entries:  λ1 = 7,  λ2 = -3',
-      ];
-      ans2.forEach((line, idx) => doc.text(line, 56, 350 + idx * 24));
-
-      return doc.output('arraybuffer');
+      return new Blob([pdf], { type: 'application/pdf' });
     }
 
-    // ==================== CORE PDF LOADING & INITIALIZATION ====================
-    async function loadPdfFromArrayBuffer(arrayBuffer, fileName, isSample = false) {
+    // ==================== 1. ZERO-LATENCY STREAMING PDF LOADER ====================
+    async function loadPdfBlob(fileOrBlob, fileName, isSample = false) {
+      const t0 = performance.now();
       try {
-        // Clone buffer before PDF.js transfers/detaches it
-        const bufferCopy = arrayBuffer.slice(0);
-        const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-        const pdfDoc = await loadingTask.promise;
+        // Cancel any running background indexer from previous document
+        state.search.indexerSessionId++;
+        state.search.indexerRunning = false;
 
+        // Clean up previous Blob URL and virtualized DOM slots
+        if (state.activeBlobUrl) {
+          URL.revokeObjectURL(state.activeBlobUrl);
+        }
+        clearPaneMountedSlots('left');
+        clearPaneMountedSlots('right');
+
+        const blobUrl = URL.createObjectURL(fileOrBlob);
+        state.activeBlobUrl = blobUrl;
+
+        // Streaming range-request load: PDF.js reads only the cross-reference table & Page 1
+        const loadingTask = pdfjsLib.getDocument({
+          url: blobUrl,
+          disableAutoFetch: true,
+          disableStream: false,
+          rangeChunkSize: 65536,
+        });
+
+        const pdfDoc = await loadingTask.promise;
         state.pdfDoc = pdfDoc;
         state.fileName = fileName;
         state.totalPages = pdfDoc.numPages;
-        state.fileKey = `${fileName}_${bufferCopy.byteLength}`;
 
-        // Cache in IndexedDB for instant reload persistence
-        cachePdfInIDB(fileName, bufferCopy);
+        const lastMod = fileOrBlob.lastModified || 0;
+        state.fileKey = `${fileName}_${fileOrBlob.size}_${lastMod}`;
 
-        // Pre-fetch base page dimensions (at scale 1.0) so virtualized scroll placeholders have exact aspect ratios
-        state.pageDimensions = [];
-        for (let p = 1; p <= state.totalPages; p++) {
-          const page = await pdfDoc.getPage(p);
-          const vp = page.getViewport({ scale: 1.0 });
-          state.pageDimensions.push({ width: vp.width, height: vp.height });
+        // Measure ONLY Page 1 dimensions upfront (0ms for pages 2..N)
+        const firstPage = await pdfDoc.getPage(1);
+        const firstVp = firstPage.getViewport({ scale: 1.0 });
+        const defaultW = firstVp.width || 612;
+        const defaultH = firstVp.height || 792;
+
+        state.baseWidths = new Float32Array(state.totalPages + 1);
+        state.baseHeights = new Float32Array(state.totalPages + 1);
+        state.pageMeasured = new Uint8Array(state.totalPages + 1);
+
+        state.baseWidths.fill(defaultW);
+        state.baseHeights.fill(defaultH);
+        state.pageMeasured[1] = 1;
+
+        // Load saved study annotations/bookmarks from IndexedDB
+        const savedStudy = await idbGet('studyData', state.fileKey);
+        if (savedStudy) {
+          state.studyData = {
+            pageOffset: savedStudy.pageOffset || 1,
+            lastLeftPage: savedStudy.lastLeftPage || 1,
+            lastRightPage: savedStudy.lastRightPage || Math.min(2, state.totalPages),
+            leftZoom: savedStudy.leftZoom || null,
+            rightZoom: savedStudy.rightZoom || null,
+            bookmarks: savedStudy.bookmarks || [],
+            highlights: savedStudy.highlights || [],
+            stamps: savedStudy.stamps || [],
+            notes: savedStudy.notes || [],
+          };
+        } else if (isSample) {
+          state.studyData = {
+            pageOffset: 2,
+            lastLeftPage: 2,
+            lastRightPage: 4,
+            leftZoom: null,
+            rightZoom: null,
+            bookmarks: [
+              { id: 'bm-1', label: 'Ch. 1 Derivatives Exercises', page: 2 },
+              { id: 'bm-2', label: 'Ch. 2 Integrals & Matrices', page: 3 },
+              { id: 'bm-3', label: 'Appendix A: Answer Key', page: 4 },
+            ],
+            highlights: [],
+            stamps: [],
+            notes: [],
+          };
+        } else {
+          state.studyData = {
+            pageOffset: 1,
+            lastLeftPage: 1,
+            lastRightPage: Math.min(2, state.totalPages),
+            leftZoom: null,
+            rightZoom: null,
+            bookmarks: [],
+            highlights: [],
+            stamps: [],
+            notes: [],
+          };
         }
 
-        // Load saved annotations/bookmarks or initialize defaults for Sample Textbook
-        const hasExisting = loadStudyData(state.fileKey);
-        if (!hasExisting && isSample) {
-          state.studyData.pageOffset = 2; // Book Page 1 starts on PDF Page 2
-          state.studyData.bookmarks = [
-            { id: 'bm-1', label: 'Ch. 1 Exercises', page: 2 },
-            { id: 'bm-2', label: 'Ch. 2 Exercises', page: 3 },
-            { id: 'bm-3', label: 'Appendix A: Answer Key', page: 4 },
-          ];
-          saveStudyData();
-        }
-
-        // Update Top UI & Empty State
+        // Update UI Header
         document.getElementById('empty-state').classList.add('hidden');
         document.getElementById('doc-title-display').textContent = fileName;
         document.getElementById('page-offset-input').value = state.studyData.pageOffset;
         document.getElementById('left-total-pages').textContent = state.totalPages;
         document.getElementById('right-total-pages').textContent = state.totalPages;
 
-        // Calculate clean initial "Fit Width" zoom for both panes
-        const leftContainerWidth = document.getElementById('left-scroll-container').clientWidth - 40;
-        const baseWidth = state.pageDimensions[0]?.width || 612;
-        const initialZoom = Math.max(0.5, Math.min(1.5, +(leftContainerWidth / baseWidth).toFixed(2)));
+        // Calculate clean initial Fit-Width zoom
+        const leftViewportW = Math.max(320, document.getElementById('left-scroll-container').clientWidth - 40);
+        const fitZoom = Math.max(0.5, Math.min(1.6, +(leftViewportW / defaultW).toFixed(2)));
 
-        state.panes.left.zoom = initialZoom;
-        state.panes.right.zoom = initialZoom;
+        state.panes.left.zoom = state.studyData.leftZoom || fitZoom;
+        state.panes.right.zoom = state.studyData.rightZoom || fitZoom;
 
-        // Build virtualized page containers for both panes
-        buildPanePageStack('left');
-        buildPanePageStack('right');
+        recomputePaneLayout('left');
+        recomputePaneLayout('right');
 
-        // For Sample Textbook, automatically jump Left to Page 2 (Problems) and Right to Page 4 (Answer Key)
-        if (isSample && state.totalPages >= 4) {
-          jumpPaneToPage('left', 2);
-          jumpPaneToPage('right', 4);
-        } else {
-          jumpPaneToPage('left', 1);
-          jumpPaneToPage('right', Math.min(2, state.totalPages));
-        }
+        jumpPaneToPage('left', state.studyData.lastLeftPage, 'instant');
+        jumpPaneToPage('right', state.studyData.lastRightPage, 'instant');
 
         updateSidebarUI();
-        showToast(`Loaded "${fileName}" (${state.totalPages} pages)`, 'success');
+
+        const loadMs = Math.round(performance.now() - t0);
+        showToast(`Opened ${state.totalPages} pages in ${loadMs}ms`, 'success');
+
+        // Store file Blob in IndexedDB asynchronously in background (for session restore)
+        if (!isSample) {
+          setTimeout(() => {
+            idbPut('lastFile', 'recent', { fileName, blob: fileOrBlob });
+          }, 600);
+        }
+
+        // Start or restore non-blocking full-text search index
+        initFullTextSearchIndex();
       } catch (err) {
-        console.error('Error loading PDF:', err);
-        showToast('Could not open PDF file. Please verify it is a valid PDF.', 'warn');
+        console.error('PDF load failed:', err);
+        showToast('Failed to load PDF file.', 'warn');
       }
     }
 
-    // ==================== VIRTUALIZED PAGE STACK & LAZY RENDERING ====================
-    function buildPanePageStack(paneId) {
-      const stackEl = document.getElementById(`${paneId}-pages-stack`);
-      const scrollContainer = document.getElementById(`${paneId}-scroll-container`);
+    // ==================== 2. TRUE DOM VIRTUALIZATION & CANVAS RECYCLING ====================
+    function recomputePaneLayout(paneId) {
       const pane = state.panes[paneId];
-
-      // Disconnect previous IntersectionObserver
-      if (pane.observer) {
-        pane.observer.disconnect();
-      }
-      pane.renderedPages.clear();
-      pane.renderingPages.clear();
-      stackEl.innerHTML = '';
-
+      const spacer = document.getElementById(`${paneId}-virtual-spacer`);
       const zoom = pane.zoom;
+
       document.getElementById(`${paneId}-zoom-label`).textContent = `${Math.round(zoom * 100)}%`;
 
-      // Create lightweight placeholder wrappers with exact scaled dimensions
-      for (let pageNum = 1; pageNum <= state.totalPages; pageNum++) {
-        const baseDim = state.pageDimensions[pageNum - 1];
-        const scaledW = Math.floor(baseDim.width * zoom);
-        const scaledH = Math.floor(baseDim.height * zoom);
+      const cumTops = new Float64Array(state.totalPages + 2);
+      let y = PAGE_GAP;
+      let maxW = 0;
 
-        const wrapper = document.createElement('div');
-        wrapper.className = 'pdf-page-wrapper';
-        wrapper.dataset.page = pageNum;
-        wrapper.dataset.pane = paneId;
-        wrapper.style.width = `${scaledW}px`;
-        wrapper.style.height = `${scaledH}px`;
-
-        // Subtle loading skeleton indicator until rendered
-        const placeholder = document.createElement('div');
-        placeholder.className = 'page-placeholder absolute inset-0 flex items-center justify-center text-xs text-slate-400 font-mono bg-white';
-        placeholder.textContent = `Page ${pageNum}`;
-        wrapper.appendChild(placeholder);
-
-        // Annotation overlay layer (always mounted so highlights/stamps/notes show immediately)
-        const annoLayer = document.createElement('div');
-        annoLayer.className = 'annotation-layer';
-        annoLayer.dataset.page = pageNum;
-        annoLayer.dataset.pane = paneId;
-        attachAnnotationLayerEvents(annoLayer, paneId, pageNum);
-        wrapper.appendChild(annoLayer);
-
-        // Render saved annotations onto this page wrapper
-        renderAnnotationsForPage(paneId, pageNum, annoLayer);
-
-        stackEl.appendChild(wrapper);
+      for (let p = 1; p <= state.totalPages; p++) {
+        cumTops[p] = y;
+        const w = Math.round(state.baseWidths[p] * zoom);
+        const h = Math.round(state.baseHeights[p] * zoom);
+        if (w > maxW) maxW = w;
+        y += h + PAGE_GAP;
       }
+      cumTops[state.totalPages + 1] = y;
 
-      // Set up IntersectionObserver for lazy rendering + current page tracking
-      pane.observer = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            const pageNum = parseInt(entry.target.dataset.page, 10);
-            if (entry.isIntersecting) {
-              renderPdfPageInPane(paneId, pageNum);
-            }
-          });
-          updateActiveVisiblePage(paneId);
-        },
-        {
-          root: scrollContainer,
-          rootMargin: '450px 0px', // Pre-render 1 page buffer above and below viewport
-          threshold: [0.05, 0.5],
-        }
-      );
+      pane.cumulativeTops = cumTops;
+      pane.totalHeight = y;
 
-      stackEl.querySelectorAll('.pdf-page-wrapper').forEach((el) => {
-        pane.observer.observe(el);
-      });
+      spacer.style.height = `${y}px`;
+      spacer.style.width = `${Math.max(maxW + 32, 100)}px`;
     }
 
-    async function renderPdfPageInPane(paneId, pageNum) {
+    function clearPaneMountedSlots(paneId) {
       const pane = state.panes[paneId];
-      if (!state.pdfDoc || pane.renderedPages.has(pageNum) || pane.renderingPages.has(pageNum)) {
-        return;
+      for (const [, slot] of pane.mountedSlots.entries()) {
+        if (slot.renderTask) {
+          try { slot.renderTask.cancel(); } catch {}
+        }
+        if (slot.canvas) {
+          slot.canvas.width = 0;
+          slot.canvas.height = 0;
+        }
+        slot.el.remove();
+      }
+      pane.mountedSlots.clear();
+    }
+
+    // Binary search for page intersecting vertical scroll position `y`
+    function findPageAtScrollY(paneId, y) {
+      const cumTops = state.panes[paneId].cumulativeTops;
+      if (!cumTops) return 1;
+      let low = 1;
+      let high = state.totalPages;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (cumTops[mid] <= y) low = mid;
+        else high = mid - 1;
+      }
+      return low;
+    }
+
+    function updateVirtualizedPane(paneId, forceHiDpi = false) {
+      if (!state.pdfDoc) return;
+      const pane = state.panes[paneId];
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const spacer = document.getElementById(`${paneId}-virtual-spacer`);
+
+      const scrollTop = container.scrollTop;
+      const viewH = container.clientHeight;
+      const midY = scrollTop + viewH * 0.35;
+
+      // Update current active page indicator
+      const activePage = findPageAtScrollY(paneId, midY);
+      if (activePage !== pane.currentPage) {
+        pane.currentPage = activePage;
+        syncPanePageIndicators(paneId);
       }
 
-      pane.renderingPages.add(pageNum);
-      const wrapper = document.querySelector(`#${paneId}-pages-stack .pdf-page-wrapper[data-page="${pageNum}"]`);
-      if (!wrapper) return;
+      // Compute visible page range + overscan buffer
+      const firstVisible = findPageAtScrollY(paneId, Math.max(0, scrollTop));
+      const lastVisible = findPageAtScrollY(paneId, scrollTop + viewH);
+      const startPage = Math.max(1, firstVisible - OVERSCAN);
+      const endPage = Math.min(state.totalPages, lastVisible + OVERSCAN);
+
+      // 1. Unmount off-screen pages & zero-out GPU canvas memory immediately
+      for (const [pageNum, slot] of pane.mountedSlots.entries()) {
+        if (pageNum < startPage || pageNum > endPage) {
+          if (slot.renderTask) {
+            try { slot.renderTask.cancel(); } catch {}
+          }
+          if (slot.canvas) {
+            slot.canvas.width = 0;
+            slot.canvas.height = 0;
+          }
+          slot.el.remove();
+          pane.mountedSlots.delete(pageNum);
+        }
+      }
+
+      // 2. Mount & render visible + overscan pages
+      const targetDpr = (!pane.isScrolling || forceHiDpi) ? Math.min(window.devicePixelRatio || 1, 2) : 1.0;
+
+      for (let pageNum = startPage; pageNum <= endPage; pageNum++) {
+        let slot = pane.mountedSlots.get(pageNum);
+        const topPx = pane.cumulativeTops[pageNum];
+        const wPx = Math.round(state.baseWidths[pageNum] * pane.zoom);
+        const hPx = Math.round(state.baseHeights[pageNum] * pane.zoom);
+
+        if (!slot) {
+          const el = document.createElement('div');
+          el.className = 'page-slot';
+          el.dataset.page = pageNum;
+          el.style.top = `${topPx}px`;
+          el.style.width = `${wPx}px`;
+          el.style.height = `${hPx}px`;
+
+          const canvas = document.createElement('canvas');
+          el.appendChild(canvas);
+
+          const textLayer = document.createElement('div');
+          textLayer.className = 'textLayer';
+          el.appendChild(textLayer);
+
+          const searchLayer = document.createElement('div');
+          searchLayer.className = 'search-layer';
+          el.appendChild(searchLayer);
+
+          const annoLayer = document.createElement('div');
+          annoLayer.className = 'annotation-layer';
+          attachAnnotationLayerEvents(annoLayer, paneId, pageNum);
+          el.appendChild(annoLayer);
+
+          spacer.appendChild(el);
+
+          slot = {
+            el,
+            canvas,
+            textLayer,
+            searchLayer,
+            annoLayer,
+            renderTask: null,
+            renderedZoom: 0,
+            renderedDpr: 0,
+          };
+          pane.mountedSlots.set(pageNum, slot);
+
+          // Render annotations & search boxes immediately even before canvas finishes
+          renderAnnotationsOnSlot(slot, pageNum);
+          renderSearchBoxesOnSlot(slot, pageNum);
+        } else {
+          // Keep position & dimensions synchronized
+          slot.el.style.top = `${topPx}px`;
+          slot.el.style.width = `${wPx}px`;
+          slot.el.style.height = `${hPx}px`;
+        }
+
+        // Render or upgrade resolution if zoom changed or progressive HiDPI pass is due
+        if (slot.renderedZoom !== pane.zoom || slot.renderedDpr < targetDpr) {
+          renderSlotCanvasAndText(paneId, pageNum, slot, pane.zoom, targetDpr);
+        }
+      }
+    }
+
+    async function renderSlotCanvasAndText(paneId, pageNum, slot, zoom, dpr) {
+      // Cancel any in-flight stale render on this slot
+      if (slot.renderTask) {
+        try { slot.renderTask.cancel(); } catch {}
+        slot.renderTask = null;
+      }
+
+      const isZoomChanged = slot.renderedZoom !== zoom;
+      slot.renderedZoom = zoom;
+      slot.renderedDpr = dpr;
 
       try {
         const page = await state.pdfDoc.getPage(pageNum);
-        const zoom = pane.zoom;
-        const viewport = page.getViewport({ scale: zoom });
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-        // High-DPI Canvas
-        const canvas = document.createElement('canvas');
+        // If slot was unmounted while awaiting getPage, abort cleanly
+        if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
+
+        // Lazy Page Sizing: if this page has different dimensions from Page 1, update layout lazily
+        const baseVp = page.getViewport({ scale: 1.0 });
+        if (!state.pageMeasured[pageNum]) {
+          state.pageMeasured[pageNum] = 1;
+          if (Math.abs(baseVp.width - state.baseWidths[pageNum]) > 1 || Math.abs(baseVp.height - state.baseHeights[pageNum]) > 1) {
+            state.baseWidths[pageNum] = baseVp.width;
+            state.baseHeights[pageNum] = baseVp.height;
+            recomputePaneLayout(paneId);
+          }
+        }
+
+        const viewport = page.getViewport({ scale: zoom });
+        const canvas = slot.canvas;
         canvas.width = Math.floor(viewport.width * dpr);
         canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
 
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.save();
         ctx.scale(dpr, dpr);
 
-        await page.render({
-          canvasContext: ctx,
-          viewport: viewport,
-        }).promise;
+        const renderTask = page.render({ canvasContext: ctx, viewport });
+        slot.renderTask = renderTask;
+        await renderTask.promise;
+        ctx.restore();
+        slot.renderTask = null;
 
-        // PDF.js Selectable Text Layer
-        const textLayerDiv = document.createElement('div');
-        textLayerDiv.className = 'textLayer';
-        textLayerDiv.style.width = `${Math.floor(viewport.width)}px`;
-        textLayerDiv.style.height = `${Math.floor(viewport.height)}px`;
-        textLayerDiv.style.setProperty('--scale-factor', zoom);
-
-        const textContent = await page.getTextContent();
-        await pdfjsLib.renderTextLayer({
-          textContentSource: textContent,
-          container: textLayerDiv,
-          viewport: viewport,
-          textDivs: [],
-        }).promise;
-
-        // Remove placeholder and insert canvas + textLayer beneath annotation-layer
-        const placeholder = wrapper.querySelector('.page-placeholder');
-        if (placeholder) placeholder.remove();
-
-        const annoLayer = wrapper.querySelector('.annotation-layer');
-        wrapper.insertBefore(canvas, annoLayer);
-        wrapper.insertBefore(textLayerDiv, annoLayer);
-
-        pane.renderedPages.add(pageNum);
+        // Render selectable PDF.js text layer on zoom change or initial mount
+        if (isZoomChanged && state.panes[paneId].mountedSlots.has(pageNum)) {
+          slot.textLayer.innerHTML = '';
+          slot.textLayer.style.setProperty('--scale-factor', zoom);
+          const textContent = await page.getTextContent();
+          if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
+          await pdfjsLib.renderTextLayer({
+            textContentSource: textContent,
+            container: slot.textLayer,
+            viewport,
+            textDivs: [],
+          }).promise;
+        }
       } catch (err) {
-        console.warn(`Render aborted/failed for ${paneId} page ${pageNum}:`, err);
-      } finally {
-        pane.renderingPages.delete(pageNum);
+        if (err?.name !== 'RenderingCancelledException') {
+          console.warn(`Render error p.${pageNum}:`, err);
+        }
       }
     }
 
-    // Track which page is predominantly visible as user scrolls
-    function updateActiveVisiblePage(paneId) {
-      const container = document.getElementById(`${paneId}-scroll-container`);
-      const wrappers = container.querySelectorAll('.pdf-page-wrapper');
-      const containerRect = container.getBoundingClientRect();
-      const midY = containerRect.top + containerRect.height * 0.35;
+    function handlePaneScroll(paneId) {
+      const pane = state.panes[paneId];
+      pane.isScrolling = true;
 
-      let bestPage = state.panes[paneId].currentPage;
-      for (const w of wrappers) {
-        const rect = w.getBoundingClientRect();
-        if (rect.top <= midY && rect.bottom >= midY) {
-          bestPage = parseInt(w.dataset.page, 10);
-          break;
-        }
-      }
+      clearTimeout(pane.scrollIdleTimer);
+      pane.scrollIdleTimer = setTimeout(() => {
+        pane.isScrolling = false;
+        // Upgrade visible pages to crisp Retina/HiDPI 140ms after scrolling stops
+        updateVirtualizedPane(paneId, true);
+      }, 140);
 
-      if (bestPage !== state.panes[paneId].currentPage) {
-        state.panes[paneId].currentPage = bestPage;
-        syncPanePageIndicators(paneId);
+      if (!pane.rafPending) {
+        pane.rafPending = true;
+        requestAnimationFrame(() => {
+          pane.rafPending = false;
+          updateVirtualizedPane(paneId, false);
+        });
       }
     }
 
@@ -1092,45 +1297,401 @@
         inputEl.value = pageNum;
       }
 
-      // Update printed textbook page badge using Page Offset
       const bookPage = pageNum - state.studyData.pageOffset + 1;
       const badgeEl = document.getElementById(`${paneId}-book-page-badge`);
       if (bookPage >= 1) {
         badgeEl.textContent = `Book p.${bookPage}`;
         badgeEl.classList.remove('opacity-50');
       } else {
-        badgeEl.textContent = `Front matter`;
+        badgeEl.textContent = 'Front matter';
         badgeEl.classList.add('opacity-50');
       }
+      scheduleSaveStudyData();
     }
 
-    function jumpPaneToPage(paneId, targetPage) {
+    function jumpPaneToPage(paneId, targetPage, behavior = 'smooth') {
       if (!state.pdfDoc) return;
       const clamped = Math.max(1, Math.min(state.totalPages, parseInt(targetPage, 10) || 1));
-      state.panes[paneId].currentPage = clamped;
+      const pane = state.panes[paneId];
+      pane.currentPage = clamped;
       syncPanePageIndicators(paneId);
 
-      const wrapper = document.querySelector(`#${paneId}-pages-stack .pdf-page-wrapper[data-page="${clamped}"]`);
-      if (wrapper) {
-        wrapper.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        renderPdfPageInPane(paneId, clamped);
-      }
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const targetTop = Math.max(0, pane.cumulativeTops[clamped] - PAGE_GAP);
+      container.scrollTo({ top: targetTop, behavior });
+      updateVirtualizedPane(paneId, true);
     }
 
     function setPaneZoom(paneId, newZoom) {
       if (!state.pdfDoc) return;
-      const currentPage = state.panes[paneId].currentPage;
-      const clampedZoom = Math.max(0.4, Math.min(2.6, +newZoom.toFixed(2)));
-      state.panes[paneId].zoom = clampedZoom;
-      buildPanePageStack(paneId);
-      // Restore scroll position to current page after zoom rebuild
-      const wrapper = document.querySelector(`#${paneId}-pages-stack .pdf-page-wrapper[data-page="${currentPage}"]`);
-      if (wrapper) {
-        wrapper.scrollIntoView({ behavior: 'instant', block: 'start' });
+      const pane = state.panes[paneId];
+      const anchorPage = pane.currentPage;
+      pane.zoom = Math.max(0.4, Math.min(2.6, +newZoom.toFixed(2)));
+      recomputePaneLayout(paneId);
+
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      container.scrollTop = Math.max(0, pane.cumulativeTops[anchorPage] - PAGE_GAP);
+      updateVirtualizedPane(paneId, true);
+      scheduleSaveStudyData();
+    }
+
+    // ==================== 3. NON-BLOCKING INCREMENTAL INDEXER & CTRL+F SEARCH ====================
+    async function initFullTextSearchIndex() {
+      const sessionId = ++state.search.indexerSessionId;
+      state.search.pageTexts = new Array(state.totalPages + 1).fill('');
+      state.search.indexedFlags = new Uint8Array(state.totalPages + 1);
+      state.search.indexedCount = 0;
+      state.search.pageBoxCache.clear();
+
+      // Check IndexedDB cache first for <15ms instant search on previously opened textbooks
+      const cachedIndex = await idbGet('textIndex', state.fileKey);
+      if (sessionId !== state.search.indexerSessionId) return;
+
+      if (cachedIndex && Array.isArray(cachedIndex) && cachedIndex.length === state.totalPages + 1) {
+        state.search.pageTexts = cachedIndex;
+        state.search.indexedFlags.fill(1);
+        state.search.indexedCount = state.totalPages;
+        updateIndexStatusPill(true);
+        if (state.search.query) executeSearch(false);
+        return;
+      }
+
+      // Otherwise run idle-scheduled incremental background indexer (8 pages per tick)
+      state.search.indexerRunning = true;
+      updateIndexStatusPill(false);
+
+      const scheduleIdle = window.requestIdleCallback
+        ? (cb) => window.requestIdleCallback(cb, { timeout: 120 })
+        : (cb) => setTimeout(() => cb({ timeRemaining: () => 12 }), 16);
+
+      let cursor = 1;
+      const SLICE_SIZE = 8;
+
+      const processNextSlice = () => {
+        if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
+
+        scheduleIdle(async () => {
+          if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
+
+          // Prioritize pages near active pane's current scroll position if user is searching
+          const priorityCenter = state.panes.left.currentPage || 1;
+          const batch = [];
+
+          if (state.search.query) {
+            for (let offset = 0; offset < state.totalPages && batch.length < SLICE_SIZE; offset++) {
+              const candidates = offset === 0 ? [priorityCenter] : [priorityCenter + offset, priorityCenter - offset];
+              for (const p of candidates) {
+                if (p >= 1 && p <= state.totalPages && !state.search.indexedFlags[p] && batch.length < SLICE_SIZE) {
+                  state.search.indexedFlags[p] = 2; // mark in-flight
+                  batch.push(p);
+                }
+              }
+            }
+          }
+
+          while (batch.length < SLICE_SIZE && cursor <= state.totalPages) {
+            if (!state.search.indexedFlags[cursor]) {
+              state.search.indexedFlags[cursor] = 2;
+              batch.push(cursor);
+            }
+            cursor++;
+          }
+
+          if (batch.length === 0) {
+            // Check if any unindexed pages remain
+            let remaining = false;
+            for (let p = 1; p <= state.totalPages; p++) {
+              if (state.search.indexedFlags[p] !== 1) {
+                remaining = true;
+                cursor = p;
+                break;
+              }
+            }
+            if (!remaining) {
+              state.search.indexerRunning = false;
+              updateIndexStatusPill(true);
+              idbPut('textIndex', state.fileKey, state.search.pageTexts);
+              if (state.search.query) executeSearch(false);
+              return;
+            }
+          }
+
+          await Promise.all(
+            batch.map(async (pageNum) => {
+              try {
+                const page = await state.pdfDoc.getPage(pageNum);
+                const tc = await page.getTextContent();
+                const str = tc.items.map((it) => it.str).join(' ');
+                state.search.pageTexts[pageNum] = str;
+                state.search.indexedFlags[pageNum] = 1;
+                state.search.indexedCount++;
+              } catch {
+                state.search.indexedFlags[pageNum] = 1;
+                state.search.indexedCount++;
+              }
+            })
+          );
+
+          if (sessionId !== state.search.indexerSessionId) return;
+
+          updateIndexStatusPill(state.search.indexedCount >= state.totalPages);
+
+          // Stream live search matches while user has an active query
+          if (state.search.query) {
+            executeSearch(false);
+          }
+
+          if (state.search.indexedCount < state.totalPages) {
+            processNextSlice();
+          } else {
+            state.search.indexerRunning = false;
+            updateIndexStatusPill(true);
+            idbPut('textIndex', state.fileKey, state.search.pageTexts);
+          }
+        });
+      };
+
+      processNextSlice();
+    }
+
+    function updateIndexStatusPill(isComplete) {
+      const dot = document.getElementById('index-status-dot');
+      const txt = document.getElementById('index-status-text');
+      const searchBadge = document.getElementById('search-indexing-badge');
+
+      if (!state.pdfDoc) {
+        dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        txt.textContent = 'Idle';
+        return;
+      }
+
+      if (isComplete) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        txt.textContent = `${state.totalPages}/${state.totalPages} indexed`;
+        searchBadge.classList.add('hidden');
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-indigo-500 animate-pulse';
+        txt.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}`;
+        searchBadge.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}...`;
+        searchBadge.classList.remove('hidden');
       }
     }
 
-    // ==================== ANNOTATIONS: HIGHLIGHTS, STAMPS & MARGIN NOTES ====================
+    function buildSearchRegex(query, caseSensitive, wholeWord) {
+      const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = wholeWord ? `\\b${escaped}\\b` : escaped;
+      const flags = caseSensitive ? 'g' : 'gi';
+      return new RegExp(pattern, flags);
+    }
+
+    function executeSearch(jumpToFirst = true) {
+      const rawQuery = document.getElementById('search-input').value.trim();
+      state.search.query = rawQuery;
+      const resultsList = document.getElementById('search-results-list');
+      const counterEl = document.getElementById('search-counter');
+
+      if (!rawQuery || !state.pdfDoc) {
+        state.search.matches = [];
+        state.search.activeMatchIdx = -1;
+        counterEl.textContent = '0 matches';
+        resultsList.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">Type any theorem, formula, or problem number to search across all pages.</div>`;
+        refreshAllVisibleSearchLayers();
+        return;
+      }
+
+      let regex;
+      try {
+        regex = buildSearchRegex(rawQuery, state.search.caseSensitive, state.search.wholeWord);
+      } catch {
+        return;
+      }
+
+      const matches = [];
+      for (let p = 1; p <= state.totalPages; p++) {
+        if (state.search.indexedFlags?.[p] !== 1) continue;
+        const text = state.search.pageTexts[p];
+        if (!text) continue;
+
+        regex.lastIndex = 0;
+        let m;
+        let pageMatchIndex = 0;
+        while ((m = regex.exec(text)) !== null) {
+          if (m[0].length === 0) {
+            regex.lastIndex++;
+            continue;
+          }
+          const start = Math.max(0, m.index - 34);
+          const end = Math.min(text.length, m.index + m[0].length + 42);
+          matches.push({
+            page: p,
+            matchIndexOnPage: pageMatchIndex++,
+            snippetBefore: (start > 0 ? '…' : '') + text.slice(start, m.index),
+            snippetMatch: m[0],
+            snippetAfter: text.slice(m.index + m[0].length, end) + (end < text.length ? '…' : ''),
+          });
+          if (matches.length >= 500) break; // Cap rendered DOM results at 500 for instant responsiveness
+        }
+        if (matches.length >= 500) break;
+      }
+
+      state.search.matches = matches;
+
+      if (matches.length === 0) {
+        state.search.activeMatchIdx = -1;
+        counterEl.textContent = state.search.indexerRunning ? 'Searching...' : '0 matches';
+        resultsList.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">No matches found for "<strong>${escapeHtml(rawQuery)}</strong>".</div>`;
+        refreshAllVisibleSearchLayers();
+        return;
+      }
+
+      if (jumpToFirst || state.search.activeMatchIdx < 0 || state.search.activeMatchIdx >= matches.length) {
+        state.search.activeMatchIdx = 0;
+      }
+
+      renderSearchResultsUI();
+
+      if (jumpToFirst) {
+        goToSearchMatch(0, 'left');
+      } else {
+        refreshAllVisibleSearchLayers();
+      }
+    }
+
+    function renderSearchResultsUI() {
+      const { matches, activeMatchIdx } = state.search;
+      const counterEl = document.getElementById('search-counter');
+      const resultsList = document.getElementById('search-results-list');
+
+      counterEl.textContent = `Match ${activeMatchIdx + 1} of ${matches.length}${matches.length === 500 ? '+' : ''}`;
+
+      resultsList.innerHTML = matches
+        .slice(0, 150) // Render top 150 snippets in popover for ultra-snappy DOM
+        .map((m, idx) => {
+          const isActive = idx === activeMatchIdx;
+          const bookPage = m.page - state.studyData.pageOffset + 1;
+          const pageTag = bookPage >= 1 ? `PDF p.${m.page} · Book p.${bookPage}` : `PDF p.${m.page}`;
+          return `
+            <div data-match-idx="${idx}" class="search-result-row p-2.5 cursor-pointer transition flex items-start justify-between gap-2 ${
+              isActive ? 'bg-indigo-50/90' : 'hover:bg-slate-50'
+            }">
+              <div class="min-w-0 flex-1" onclick="goToSearchMatch(${idx}, 'left')">
+                <div class="text-[10px] font-mono tabular-nums font-semibold text-indigo-600 mb-0.5">${pageTag}</div>
+                <p class="text-xs text-slate-700 leading-snug break-words">
+                  ${escapeHtml(m.snippetBefore)}<mark class="bg-amber-200 text-slate-900 font-semibold px-0.5 rounded">${escapeHtml(m.snippetMatch)}</mark>${escapeHtml(m.snippetAfter)}
+                </p>
+              </div>
+              <div class="flex items-center gap-1 shrink-0 pt-0.5">
+                <button onclick="goToSearchMatch(${idx}, 'left')" title="Open Match in Left Pane"
+                  class="w-6 h-6 rounded bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 text-[11px] font-bold transition">
+                  L
+                </button>
+                <button onclick="goToSearchMatch(${idx}, 'right')" title="Open Match in Right Pane"
+                  class="w-6 h-6 rounded bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 text-[11px] font-bold transition">
+                  R
+                </button>
+              </div>
+            </div>`;
+        })
+        .join('');
+    }
+
+    window.goToSearchMatch = function (matchIdx, targetPane = 'left') {
+      const matches = state.search.matches;
+      if (!matches.length) return;
+      const wrapped = ((matchIdx % matches.length) + matches.length) % matches.length;
+      state.search.activeMatchIdx = wrapped;
+
+      const hit = matches[wrapped];
+      renderSearchResultsUI();
+
+      // Scroll active row into view inside popover
+      const activeRow = document.querySelector(`.search-result-row[data-match-idx="${wrapped}"]`);
+      activeRow?.scrollIntoView({ block: 'nearest' });
+
+      jumpPaneToPage(targetPane, hit.page, 'smooth');
+      refreshAllVisibleSearchLayers();
+    };
+
+    function refreshAllVisibleSearchLayers() {
+      ['left', 'right'].forEach((paneId) => {
+        for (const [pageNum, slot] of state.panes[paneId].mountedSlots.entries()) {
+          renderSearchBoxesOnSlot(slot, pageNum);
+        }
+      });
+    }
+
+    // Compute exact normalized bounding boxes for search hits on a rendered page
+    async function renderSearchBoxesOnSlot(slot, pageNum) {
+      slot.searchLayer.innerHTML = '';
+      const { query, caseSensitive, wholeWord, matches, activeMatchIdx } = state.search;
+      if (!query || !state.pdfDoc) return;
+
+      const pageMatches = matches.filter((m) => m.page === pageNum);
+      if (pageMatches.length === 0) return;
+
+      const activeHit = matches[activeMatchIdx];
+      const cacheKey = `${pageNum}_${query}_${caseSensitive}_${wholeWord}`;
+      let normalizedBoxes = state.search.pageBoxCache.get(cacheKey);
+
+      if (!normalizedBoxes) {
+        try {
+          const page = await state.pdfDoc.getPage(pageNum);
+          const vp = page.getViewport({ scale: 1.0 });
+          const tc = await page.getTextContent();
+          const regex = buildSearchRegex(query, caseSensitive, wholeWord);
+
+          normalizedBoxes = [];
+          for (const item of tc.items) {
+            if (!item.str) continue;
+            regex.lastIndex = 0;
+            let m;
+            while ((m = regex.exec(item.str)) !== null) {
+              if (m[0].length === 0) {
+                regex.lastIndex++;
+                continue;
+              }
+              // Transform item coordinates from PDF space to top-left viewport space
+              const tx = pdfjsLib.Util.transform(vp.transform, item.transform);
+              const itemHeight = Math.hypot(tx[2], tx[3]) || item.height || 12;
+              const itemWidth = item.width || (item.str.length * itemHeight * 0.5);
+
+              const startRatio = m.index / item.str.length;
+              const widthRatio = m[0].length / item.str.length;
+
+              const leftPx = tx[4] + itemWidth * startRatio;
+              const topPx = tx[5] - itemHeight * 0.85;
+              const boxW = Math.max(6, itemWidth * widthRatio);
+              const boxH = itemHeight * 1.15;
+
+              normalizedBoxes.push({
+                x: Math.max(0, leftPx / vp.width),
+                y: Math.max(0, topPx / vp.height),
+                w: Math.min(1, boxW / vp.width),
+                h: Math.min(1, boxH / vp.height),
+              });
+            }
+          }
+          state.search.pageBoxCache.set(cacheKey, normalizedBoxes);
+        } catch {
+          return;
+        }
+      }
+
+      // Render highlight boxes onto the page slot
+      normalizedBoxes.forEach((box, idx) => {
+        const div = document.createElement('div');
+        const isCurrentFocus =
+          activeHit && activeHit.page === pageNum && activeHit.matchIndexOnPage === idx;
+        div.className = `search-hit-box ${isCurrentFocus ? 'active-match' : ''}`;
+        div.style.left = `${box.x * 100}%`;
+        div.style.top = `${box.y * 100}%`;
+        div.style.width = `${box.w * 100}%`;
+        div.style.height = `${box.h * 100}%`;
+        slot.searchLayer.appendChild(div);
+      });
+    }
+
+    // ==================== 4. ANNOTATIONS: HIGHLIGHTS, STAMPS & MARGIN NOTES ====================
     function attachAnnotationLayerEvents(annoLayer, paneId, pageNum) {
       let isDrawingBox = false;
       let startX = 0;
@@ -1143,17 +1704,17 @@
         const normX = (e.clientX - rect.left) / rect.width;
         const normY = (e.clientY - rect.top) / rect.height;
 
-        // 1. Checkmark or Cross Stamp
-        if (state.activeTool === 'check' || state.activeTool === 'cross') {
+        // 1. Grading Stamp (✓, ✗, ?)
+        if (state.activeTool === 'stamp') {
           state.studyData.stamps.push({
             id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             page: pageNum,
-            type: state.activeTool,
+            type: state.stampType,
             x: normX,
             y: normY,
           });
-          saveStudyData();
-          rerenderPageAnnotationsAcrossPanes(pageNum);
+          scheduleSaveStudyData();
+          refreshPageAnnotationsAcrossPanes(pageNum);
           return;
         }
 
@@ -1167,13 +1728,13 @@
             text: '',
           };
           state.studyData.notes.push(newNote);
-          saveStudyData();
-          rerenderPageAnnotationsAcrossPanes(pageNum);
+          scheduleSaveStudyData();
+          refreshPageAnnotationsAcrossPanes(pageNum);
           openNoteEditorModal(newNote.id);
           return;
         }
 
-        // 3. Box-Drag Highlight (great for scanned PDFs or equations)
+        // 3. Click-and-Drag Rectangular Highlight (great for equations & scanned PDFs)
         if (state.activeTool === 'highlight') {
           isDrawingBox = true;
           startX = normX;
@@ -1181,13 +1742,11 @@
 
           previewBox = document.createElement('div');
           previewBox.style.position = 'absolute';
-          previewBox.style.backgroundColor = HIGHLIGHT_STYLES[state.highlightColor];
+          previewBox.style.backgroundColor = HIGHLIGHT_COLORS[state.highlightColor];
           previewBox.style.border = '1px solid rgba(15, 23, 42, 0.25)';
           previewBox.style.borderRadius = '2px';
           previewBox.style.left = `${startX * 100}%`;
           previewBox.style.top = `${startY * 100}%`;
-          previewBox.style.width = '0%';
-          previewBox.style.height = '0%';
           annoLayer.appendChild(previewBox);
         }
       });
@@ -1198,18 +1757,13 @@
         const currX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         const currY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
 
-        const left = Math.min(startX, currX);
-        const top = Math.min(startY, currY);
-        const width = Math.abs(currX - startX);
-        const height = Math.abs(currY - startY);
-
-        previewBox.style.left = `${left * 100}%`;
-        previewBox.style.top = `${top * 100}%`;
-        previewBox.style.width = `${width * 100}%`;
-        previewBox.style.height = `${height * 100}%`;
+        previewBox.style.left = `${Math.min(startX, currX) * 100}%`;
+        previewBox.style.top = `${Math.min(startY, currY) * 100}%`;
+        previewBox.style.width = `${Math.abs(currX - startX) * 100}%`;
+        previewBox.style.height = `${Math.abs(currY - startY) * 100}%`;
       });
 
-      const finishBoxHighlight = (e) => {
+      const finishDragHighlight = (e) => {
         if (!isDrawingBox) return;
         isDrawingBox = false;
         if (previewBox) {
@@ -1220,133 +1774,126 @@
         const rect = annoLayer.getBoundingClientRect();
         const endX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         const endY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        const w = Math.abs(endX - startX);
+        const h = Math.abs(endY - startY);
 
-        const left = Math.min(startX, endX);
-        const top = Math.min(startY, endY);
-        const width = Math.abs(endX - startX);
-        const height = Math.abs(endY - startY);
-
-        // Ignore tiny accidental clicks
-        if (width > 0.008 && height > 0.006) {
+        if (w > 0.008 && h > 0.006) {
           state.studyData.highlights.push({
             id: `hl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             page: pageNum,
             color: state.highlightColor,
-            rects: [{ x: left, y: top, w: width, h: height }],
+            rects: [{ x: Math.min(startX, endX), y: Math.min(startY, endY), w, h }],
           });
-          saveStudyData();
-          rerenderPageAnnotationsAcrossPanes(pageNum);
+          scheduleSaveStudyData();
+          refreshPageAnnotationsAcrossPanes(pageNum);
         }
       };
 
-      annoLayer.addEventListener('mouseup', finishBoxHighlight);
-      annoLayer.addEventListener('mouseleave', finishBoxHighlight);
+      annoLayer.addEventListener('mouseup', finishDragHighlight);
+      annoLayer.addEventListener('mouseleave', finishDragHighlight);
     }
 
-    // Also support native text selection highlighting when user selects text in Select mode or Highlight mode
+    // Native Text Selection Highlighting when user drags over text spans
     document.addEventListener('mouseup', () => {
       if (state.activeTool !== 'highlight') return;
-      const selection = window.getSelection();
-      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
 
-      const range = selection.getRangeAt(0);
-      const anchorNode = selection.anchorNode;
-      const wrapper = anchorNode?.nodeType === 1
-        ? anchorNode.closest('.pdf-page-wrapper')
-        : anchorNode?.parentElement?.closest('.pdf-page-wrapper');
+      const range = sel.getRangeAt(0);
+      const anchor = sel.anchorNode;
+      const slotEl = anchor?.nodeType === 1
+        ? anchor.closest('.page-slot')
+        : anchor?.parentElement?.closest('.page-slot');
 
-      if (!wrapper) return;
-      const pageNum = parseInt(wrapper.dataset.page, 10);
-      const pageRect = wrapper.getBoundingClientRect();
-      const clientRects = Array.from(range.getClientRects());
-
-      const normalizedRects = clientRects
+      if (!slotEl) return;
+      const pageNum = parseInt(slotEl.dataset.page, 10);
+      const slotRect = slotEl.getBoundingClientRect();
+      const rects = Array.from(range.getClientRects())
         .filter((r) => r.width > 2 && r.height > 2)
         .map((r) => ({
-          x: Math.max(0, (r.left - pageRect.left) / pageRect.width),
-          y: Math.max(0, (r.top - pageRect.top) / pageRect.height),
-          w: Math.min(1, r.width / pageRect.width),
-          h: Math.min(1, r.height / pageRect.height),
+          x: Math.max(0, (r.left - slotRect.left) / slotRect.width),
+          y: Math.max(0, (r.top - slotRect.top) / slotRect.height),
+          w: Math.min(1, r.width / slotRect.width),
+          h: Math.min(1, r.height / slotRect.height),
         }));
 
-      if (normalizedRects.length > 0) {
+      if (rects.length > 0) {
         state.studyData.highlights.push({
           id: `hl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           page: pageNum,
           color: state.highlightColor,
-          rects: normalizedRects,
+          rects,
         });
-        selection.removeAllRanges();
-        saveStudyData();
-        rerenderPageAnnotationsAcrossPanes(pageNum);
+        sel.removeAllRanges();
+        scheduleSaveStudyData();
+        refreshPageAnnotationsAcrossPanes(pageNum);
       }
     });
 
-    function rerenderPageAnnotationsAcrossPanes(pageNum) {
+    function refreshPageAnnotationsAcrossPanes(pageNum) {
       ['left', 'right'].forEach((paneId) => {
-        const annoLayer = document.querySelector(`#${paneId}-pages-stack .annotation-layer[data-page="${pageNum}"]`);
-        if (annoLayer) {
-          renderAnnotationsForPage(paneId, pageNum, annoLayer);
-        }
+        const slot = state.panes[paneId].mountedSlots.get(pageNum);
+        if (slot) renderAnnotationsOnSlot(slot, pageNum);
       });
     }
 
-    function renderAnnotationsForPage(paneId, pageNum, annoLayer) {
+    function renderAnnotationsOnSlot(slot, pageNum) {
+      const annoLayer = slot.annoLayer;
       annoLayer.innerHTML = '';
 
-      // 1. Render Highlights
-      const pageHighlights = state.studyData.highlights.filter((h) => h.page === pageNum);
-      pageHighlights.forEach((hl) => {
-        hl.rects.forEach((r) => {
-          const div = document.createElement('div');
-          div.className = 'anno-item absolute rounded-[2px]';
-          div.style.left = `${r.x * 100}%`;
-          div.style.top = `${r.y * 100}%`;
-          div.style.width = `${r.w * 100}%`;
-          div.style.height = `${r.h * 100}%`;
-          div.style.backgroundColor = HIGHLIGHT_STYLES[hl.color] || HIGHLIGHT_STYLES.yellow;
-          div.style.mixBlendMode = 'multiply';
-          div.title = state.activeTool === 'eraser' ? 'Click to erase highlight' : 'Highlight';
+      // 1. Highlights
+      state.studyData.highlights
+        .filter((h) => h.page === pageNum)
+        .forEach((hl) => {
+          hl.rects.forEach((r) => {
+            const div = document.createElement('div');
+            div.className = 'anno-item absolute rounded-[2px]';
+            div.style.left = `${r.x * 100}%`;
+            div.style.top = `${r.y * 100}%`;
+            div.style.width = `${r.w * 100}%`;
+            div.style.height = `${r.h * 100}%`;
+            div.style.backgroundColor = HIGHLIGHT_COLORS[hl.color] || HIGHLIGHT_COLORS.yellow;
+            div.style.mixBlendMode = 'multiply';
+            div.addEventListener('click', (e) => {
+              if (state.activeTool === 'eraser') {
+                e.stopPropagation();
+                state.studyData.highlights = state.studyData.highlights.filter((item) => item.id !== hl.id);
+                scheduleSaveStudyData();
+                refreshPageAnnotationsAcrossPanes(pageNum);
+              }
+            });
+            annoLayer.appendChild(div);
+          });
+        });
 
-          div.addEventListener('click', (e) => {
+      // 2. Grading Stamps (✓, ✗, ?)
+      const stampStyles = {
+        check: { symbol: '✓', cls: 'bg-emerald-50/95 text-emerald-600 border-emerald-300' },
+        cross: { symbol: '✗', cls: 'bg-rose-50/95 text-rose-600 border-rose-300' },
+        review: { symbol: '?', cls: 'bg-amber-50/95 text-amber-600 border-amber-300' },
+      };
+
+      state.studyData.stamps
+        .filter((s) => s.page === pageNum)
+        .forEach((st) => {
+          const cfg = stampStyles[st.type] || stampStyles.check;
+          const badge = document.createElement('div');
+          badge.className = `anno-item absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm shadow-sm border select-none ${cfg.cls}`;
+          badge.style.left = `${st.x * 100}%`;
+          badge.style.top = `${st.y * 100}%`;
+          badge.textContent = cfg.symbol;
+          badge.addEventListener('click', (e) => {
             if (state.activeTool === 'eraser') {
               e.stopPropagation();
-              state.studyData.highlights = state.studyData.highlights.filter((item) => item.id !== hl.id);
-              saveStudyData();
-              rerenderPageAnnotationsAcrossPanes(pageNum);
+              state.studyData.stamps = state.studyData.stamps.filter((item) => item.id !== st.id);
+              scheduleSaveStudyData();
+              refreshPageAnnotationsAcrossPanes(pageNum);
             }
           });
-          annoLayer.appendChild(div);
+          annoLayer.appendChild(badge);
         });
-      });
 
-      // 2. Render Checkmark & Cross Answer Stamps
-      const pageStamps = state.studyData.stamps.filter((s) => s.page === pageNum);
-      pageStamps.forEach((st) => {
-        const badge = document.createElement('div');
-        const isCheck = st.type === 'check';
-        badge.className = `anno-item absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center font-bold text-base shadow-sm border select-none ${
-          isCheck
-            ? 'bg-emerald-50/95 text-emerald-600 border-emerald-300'
-            : 'bg-rose-50/95 text-rose-600 border-rose-300'
-        }`;
-        badge.style.left = `${st.x * 100}%`;
-        badge.style.top = `${st.y * 100}%`;
-        badge.textContent = isCheck ? '✓' : '✗';
-        badge.title = state.activeTool === 'eraser' ? 'Click to erase stamp' : isCheck ? 'Marked Correct' : 'Marked Incorrect';
-
-        badge.addEventListener('click', (e) => {
-          if (state.activeTool === 'eraser') {
-            e.stopPropagation();
-            state.studyData.stamps = state.studyData.stamps.filter((item) => item.id !== st.id);
-            saveStudyData();
-            rerenderPageAnnotationsAcrossPanes(pageNum);
-          }
-        });
-        annoLayer.appendChild(badge);
-      });
-
-      // 3. Render Numbered Margin Note Pins
+      // 3. Numbered Margin Note Pins
       state.studyData.notes.forEach((note, globalIdx) => {
         if (note.page !== pageNum) return;
         const pin = document.createElement('button');
@@ -1355,14 +1902,13 @@
         pin.style.left = `${note.x * 100}%`;
         pin.style.top = `${note.y * 100}%`;
         pin.textContent = globalIdx + 1;
-        pin.title = note.text ? `Note #${globalIdx + 1}: ${note.text}` : `Note #${globalIdx + 1} (Click to edit)`;
-
+        pin.title = note.text ? `Note #${globalIdx + 1}: ${note.text}` : `Note #${globalIdx + 1}`;
         pin.addEventListener('click', (e) => {
           e.stopPropagation();
           if (state.activeTool === 'eraser') {
             state.studyData.notes = state.studyData.notes.filter((item) => item.id !== note.id);
-            saveStudyData();
-            rerenderPageAnnotationsAcrossPanes(pageNum);
+            scheduleSaveStudyData();
+            refreshPageAnnotationsAcrossPanes(pageNum);
           } else {
             openNoteEditorModal(note.id);
           }
@@ -1371,85 +1917,73 @@
       });
     }
 
-    // ==================== TOOL SWITCHING ====================
+    // ==================== TOOL & SIDEBAR UI ====================
     function setActiveTool(tool) {
       state.activeTool = tool;
-      const readerEl = document.getElementById('reader-container');
+      const reader = document.getElementById('reader-container');
 
-      // Update toolbar button styles
       document.querySelectorAll('.tool-btn').forEach((btn) => {
-        if (btn.dataset.tool === tool) {
-          btn.classList.add('bg-indigo-600', 'text-white');
-          btn.classList.remove('text-slate-300', 'hover:bg-slate-700');
-        } else {
-          btn.classList.remove('bg-indigo-600', 'text-white');
-          btn.classList.add('text-slate-300', 'hover:bg-slate-700');
-        }
+        const active = btn.dataset.tool === tool;
+        btn.classList.toggle('bg-indigo-600', active);
+        btn.classList.toggle('text-white', active);
+        btn.classList.toggle('shadow-2xs', active);
+        btn.classList.toggle('text-slate-700', !active);
+        btn.classList.toggle('hover:bg-white', !active);
       });
 
-      // Update workspace cursor/interaction classes
-      readerEl.classList.remove(
-        'tool-mode-interactive',
-        'tool-highlight-box',
-        'tool-check',
-        'tool-cross',
-        'tool-note',
-        'tool-eraser'
-      );
-
-      if (tool !== 'select') {
-        readerEl.classList.add('tool-mode-interactive');
-      }
-      if (tool === 'highlight') readerEl.classList.add('tool-highlight-box');
-      if (tool === 'check') readerEl.classList.add('tool-check');
-      if (tool === 'cross') readerEl.classList.add('tool-cross');
-      if (tool === 'note') readerEl.classList.add('tool-note');
-      if (tool === 'eraser') readerEl.classList.add('tool-eraser');
+      reader.classList.remove('tool-mode-interactive', 'tool-highlight', 'tool-stamp', 'tool-note', 'tool-eraser');
+      if (tool !== 'select') reader.classList.add('tool-mode-interactive');
+      if (tool === 'highlight') reader.classList.add('tool-highlight');
+      if (tool === 'stamp') reader.classList.add('tool-stamp');
+      if (tool === 'note') reader.classList.add('tool-note');
+      if (tool === 'eraser') reader.classList.add('tool-eraser');
     }
 
-    // ==================== SIDEBAR UI: BOOKMARKS & NOTES ====================
     function updateSidebarUI() {
-      const { bookmarks, notes, stamps, pageOffset } = state.studyData;
+      const { bookmarks, notes, stamps, highlights, pageOffset } = state.studyData;
 
-      // Update Badges & Grading Tally
       document.getElementById('badge-bookmarks').textContent = bookmarks.length;
       document.getElementById('badge-notes').textContent = notes.length;
-      const checksCount = stamps.filter((s) => s.type === 'check').length;
-      const crossCount = stamps.filter((s) => s.type === 'cross').length;
-      document.getElementById('stats-summary').textContent = `${checksCount}✓ · ${crossCount}✗`;
 
-      // Render Bookmarks List
-      const bmListEl = document.getElementById('bookmarks-list');
+      const cCheck = stamps.filter((s) => s.type === 'check').length;
+      const cCross = stamps.filter((s) => s.type === 'cross').length;
+      const cReview = stamps.filter((s) => s.type === 'review').length;
+
+      document.getElementById('tally-check').textContent = cCheck;
+      document.getElementById('tally-cross').textContent = cCross;
+      document.getElementById('tally-review').textContent = cReview;
+      document.getElementById('tally-hl').textContent = highlights.length;
+      document.getElementById('stats-summary').textContent = `${cCheck}✓ · ${cCross}✗ · ${cReview}?`;
+
+      // Render Bookmarks
+      const bmList = document.getElementById('bookmarks-list');
       if (bookmarks.length === 0) {
-        bmListEl.innerHTML = `
-          <div class="text-center py-8 px-3 text-slate-400 text-xs">
-            No bookmarks yet.<br/>Click <strong>Bookmark</strong> in either pane header to save exercise pages or answer keys.
-          </div>`;
+        bmList.innerHTML = `<div class="text-center py-8 px-3 text-slate-400 text-xs">No bookmarks pinned yet.</div>`;
       } else {
-        bmListEl.innerHTML = bookmarks
+        bmList.innerHTML = bookmarks
           .map((bm) => {
             const bookPage = bm.page - pageOffset + 1;
-            const pageMeta = bookPage >= 1 ? `PDF p.${bm.page} · Book p.${bookPage}` : `PDF p.${bm.page}`;
+            const meta = bookPage >= 1 ? `PDF p.${bm.page} · Book p.${bookPage}` : `PDF p.${bm.page}`;
             return `
               <div class="bg-slate-50 hover:bg-slate-100/80 border border-slate-200 rounded-xl p-2.5 transition group">
                 <div class="flex items-start justify-between gap-2">
                   <div>
                     <p class="text-xs font-semibold text-slate-800 leading-snug">${escapeHtml(bm.label)}</p>
-                    <p class="text-[11px] font-mono text-slate-500 mt-0.5">${pageMeta}</p>
+                    <p class="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">${meta}</p>
                   </div>
-                  <button onclick="deleteBookmark('${bm.id}')" title="Remove Bookmark"
+                  <button onclick="deleteBookmark('${bm.id}')" title="Delete Bookmark"
                     class="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-600 p-1 transition">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                   </button>
                 </div>
                 <div class="grid grid-cols-2 gap-1.5 mt-2">
                   <button onclick="jumpPaneToPage('left', ${bm.page})"
-                    class="py-1 px-2 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-slate-200 hover:border-indigo-200 text-[11px] font-medium transition">
-                    Open Left
+                    class="py-1 px-2 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-slate-200 hover:border-indigo-200 text-[11px] font-semibold transition">
+                    Open Left (L)
                   </button>
                   <button onclick="jumpPaneToPage('right', ${bm.page})"
-                    class="py-1 px-2 rounded-lg bg-white hover:bg-emerald-50 text-emerald-700 border border-slate-200 hover:border-emerald-200 text-[11px] font-medium transition">
-                    Open Right
+                    class="py-1 px-2 rounded-lg bg-white hover:bg-emerald-50 text-emerald-700 border border-slate-200 hover:border-emerald-200 text-[11px] font-semibold transition">
+                    Open Right (R)
                   </button>
                 </div>
               </div>`;
@@ -1457,34 +1991,29 @@
           .join('');
       }
 
-      // Render Notes List
-      const notesListEl = document.getElementById('notes-list');
+      // Render Notes
+      const notesList = document.getElementById('notes-list');
       if (notes.length === 0) {
-        notesListEl.innerHTML = `
-          <div class="text-center py-8 px-3 text-slate-400 text-xs">
-            No margin notes yet.<br/>Select the <strong>Note</strong> tool in the top toolbar and click anywhere on a page to add one.
-          </div>`;
+        notesList.innerHTML = `<div class="text-center py-8 px-3 text-slate-400 text-xs">No margin notes yet. Press <kbd class="px-1 bg-slate-100 border rounded">N</kbd> and click on a page to pin one.</div>`;
       } else {
-        notesListEl.innerHTML = notes
-          .map((note, idx) => {
-            const bookPage = note.page - pageOffset + 1;
-            const pageLabel = bookPage >= 1 ? `PDF p.${note.page} (Book p.${bookPage})` : `PDF p.${note.page}`;
+        notesList.innerHTML = notes
+          .map((n, idx) => {
+            const bookPage = n.page - pageOffset + 1;
+            const label = bookPage >= 1 ? `PDF p.${n.page} (Book p.${bookPage})` : `PDF p.${n.page}`;
             return `
               <div class="bg-sky-50/50 hover:bg-sky-50 border border-sky-200/80 rounded-xl p-2.5 transition">
                 <div class="flex items-center justify-between mb-1">
                   <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-900">
                     <span class="w-4 h-4 rounded-full bg-sky-600 text-white text-[10px] flex items-center justify-center">${idx + 1}</span>
-                    ${pageLabel}
+                    ${label}
                   </span>
-                  <div class="flex items-center gap-1">
-                    <button onclick="jumpPaneToPage('left', ${note.page})" title="Jump to Page"
-                      class="text-[11px] text-indigo-600 hover:underline px-1">Go</button>
-                    <button onclick="openNoteEditorModal('${note.id}')" title="Edit Note"
-                      class="text-[11px] text-slate-600 hover:text-slate-900 px-1">Edit</button>
+                  <div class="flex items-center gap-1.5">
+                    <button onclick="jumpPaneToPage('left', ${n.page})" class="text-[11px] font-medium text-indigo-600 hover:underline">Go</button>
+                    <button onclick="openNoteEditorModal('${n.id}')" class="text-[11px] font-medium text-slate-600 hover:text-slate-900">Edit</button>
                   </div>
                 </div>
                 <p class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">${
-                  note.text ? escapeHtml(note.text) : '<span class="italic text-slate-400">Empty note...</span>'
+                  n.text ? escapeHtml(n.text) : '<span class="italic text-slate-400">Empty note...</span>'
                 }</p>
               </div>`;
           })
@@ -1495,19 +2024,18 @@
     }
 
     function escapeHtml(str) {
-      return str
+      return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
     }
 
-    // Global helper functions called by inline buttons
     window.jumpPaneToPage = jumpPaneToPage;
 
     window.deleteBookmark = function (id) {
       state.studyData.bookmarks = state.studyData.bookmarks.filter((b) => b.id !== id);
-      saveStudyData();
+      scheduleSaveStudyData();
       showToast('Bookmark removed');
     };
 
@@ -1522,40 +2050,39 @@
         Margin Note #${idx + 1}
       `;
       document.getElementById('note-modal-meta').textContent = `PDF Page ${note.page}`;
-      const textarea = document.getElementById('note-textarea');
-      textarea.value = note.text || '';
+      const ta = document.getElementById('note-textarea');
+      ta.value = note.text || '';
       document.getElementById('note-modal').classList.remove('hidden');
-      setTimeout(() => textarea.focus(), 50);
+      setTimeout(() => ta.focus(), 40);
     };
 
-    // ==================== MODALS & EVENT LISTENERS ====================
+    // ==================== EVENT WIRING ====================
     function initEventListeners() {
-      // File Pickers
-      const handleFileSelect = async (file) => {
+      // File Inputs
+      const handleFile = async (file) => {
         if (!file || file.type !== 'application/pdf') {
-          showToast('Please select a valid PDF file.', 'warn');
+          showToast('Please choose a valid PDF file.', 'warn');
           return;
         }
-        const buffer = await file.arrayBuffer();
-        await loadPdfFromArrayBuffer(buffer, file.name, false);
+        await loadPdfBlob(file, file.name, false);
       };
 
       document.getElementById('file-input').addEventListener('change', (e) => {
-        if (e.target.files[0]) handleFileSelect(e.target.files[0]);
+        if (e.target.files?.[0]) handleFile(e.target.files[0]);
       });
       document.getElementById('empty-file-input').addEventListener('change', (e) => {
-        if (e.target.files[0]) handleFileSelect(e.target.files[0]);
+        if (e.target.files?.[0]) handleFile(e.target.files[0]);
       });
 
-      // Sample Workbook Buttons
-      const loadSampleHandler = async () => {
-        const buffer = generateSampleTextbookBuffer();
-        await loadPdfFromArrayBuffer(buffer, 'Sample_Calculus_Workbook.pdf', true);
+      // Sample Workbook Trigger
+      const openSample = async () => {
+        const blob = buildSampleTextbookBlob();
+        await loadPdfBlob(blob, 'Sample_Calculus_LinearAlgebra.pdf', true);
       };
-      document.getElementById('btn-load-sample').addEventListener('click', loadSampleHandler);
-      document.getElementById('empty-sample-btn').addEventListener('click', loadSampleHandler);
+      document.getElementById('btn-load-sample').addEventListener('click', openSample);
+      document.getElementById('empty-sample-btn').addEventListener('click', openSample);
 
-      // Drag & Drop PDF anywhere onto workspace
+      // Drag & Drop PDF
       const readerContainer = document.getElementById('reader-container');
       readerContainer.addEventListener('dragover', (e) => {
         e.preventDefault();
@@ -1568,38 +2095,124 @@
         e.preventDefault();
         document.getElementById('drop-zone-box')?.classList.remove('border-indigo-500', 'bg-indigo-50/40');
         const file = e.dataTransfer?.files?.[0];
-        if (file) handleFileSelect(file);
+        if (file) handleFile(file);
       });
 
-      // Tool Selection Buttons
+      // Tool Buttons & Swatches
       document.querySelectorAll('.tool-btn').forEach((btn) => {
         btn.addEventListener('click', () => setActiveTool(btn.dataset.tool));
       });
 
-      // Highlight Color Swatches
-      document.querySelectorAll('.color-swatch').forEach((swatch) => {
-        swatch.addEventListener('click', () => {
-          state.highlightColor = swatch.dataset.color;
+      document.querySelectorAll('.color-swatch').forEach((sw) => {
+        sw.addEventListener('click', () => {
+          state.highlightColor = sw.dataset.color;
           setActiveTool('highlight');
           document.querySelectorAll('.color-swatch').forEach((s) => {
-            s.classList.remove('ring-2', 'ring-white', 'scale-110');
+            s.classList.remove('ring-2', 'ring-slate-800', 'scale-110');
             s.classList.add('opacity-75');
           });
-          swatch.classList.add('ring-2', 'ring-white', 'scale-110');
-          swatch.classList.remove('opacity-75');
+          sw.classList.add('ring-2', 'ring-slate-800', 'scale-110');
+          sw.classList.remove('opacity-75');
         });
       });
 
-      // Keyboard Shortcuts for Tools
+      document.querySelectorAll('.stamp-choice').forEach((st) => {
+        st.addEventListener('click', () => {
+          state.stampType = st.dataset.stamp;
+          setActiveTool('stamp');
+          document.querySelectorAll('.stamp-choice').forEach((el) => {
+            el.classList.remove('ring-1', 'ring-emerald-500', 'ring-rose-500', 'ring-amber-500', 'bg-emerald-100', 'bg-rose-100', 'bg-amber-100');
+            el.classList.add('opacity-70');
+          });
+          st.classList.remove('opacity-70');
+          if (st.dataset.stamp === 'check') st.classList.add('bg-emerald-100', 'ring-1', 'ring-emerald-500');
+          if (st.dataset.stamp === 'cross') st.classList.add('bg-rose-100', 'ring-1', 'ring-rose-500');
+          if (st.dataset.stamp === 'review') st.classList.add('bg-amber-100', 'ring-1', 'ring-amber-500');
+        });
+      });
+
+      // Ctrl+F / Cmd+F Search Popover & Global Shortcuts
+      const searchPopover = document.getElementById('search-popover');
+      const searchInput = document.getElementById('search-input');
+
+      const openSearchBar = () => {
+        state.search.isOpen = true;
+        searchPopover.classList.remove('hidden');
+        searchInput.focus();
+        searchInput.select();
+      };
+
+      const closeSearchBar = () => {
+        state.search.isOpen = false;
+        searchPopover.classList.add('hidden');
+      };
+
+      document.getElementById('btn-open-search').addEventListener('click', openSearchBar);
+      document.getElementById('btn-close-search').addEventListener('click', closeSearchBar);
+
       document.addEventListener('keydown', (e) => {
+        // Intercept Ctrl+F or Cmd+F
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          openSearchBar();
+          return;
+        }
+        if (e.key === 'Escape' && state.search.isOpen) {
+          closeSearchBar();
+          return;
+        }
         if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
-        const key = e.key.toLowerCase();
-        if (key === 'v') setActiveTool('select');
-        if (key === 'h') setActiveTool('highlight');
-        if (key === 'c') setActiveTool('check');
-        if (key === 'x') setActiveTool('cross');
-        if (key === 'n') setActiveTool('note');
-        if (key === 'e') setActiveTool('eraser');
+
+        const k = e.key.toLowerCase();
+        if (k === 'v') setActiveTool('select');
+        if (k === 'h') setActiveTool('highlight');
+        if (k === 's') setActiveTool('stamp');
+        if (k === 'n') setActiveTool('note');
+        if (k === 'e') setActiveTool('eraser');
+      });
+
+      let searchDebounce = null;
+      searchInput.addEventListener('input', () => {
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => executeSearch(true), 120);
+      });
+
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (state.search.matches.length === 0) {
+            executeSearch(true);
+          } else if (e.shiftKey) {
+            goToSearchMatch(state.search.activeMatchIdx - 1, 'left');
+          } else {
+            goToSearchMatch(state.search.activeMatchIdx + 1, 'left');
+          }
+        }
+      });
+
+      document.getElementById('btn-search-prev').addEventListener('click', () => {
+        goToSearchMatch(state.search.activeMatchIdx - 1, 'left');
+      });
+      document.getElementById('btn-search-next').addEventListener('click', () => {
+        goToSearchMatch(state.search.activeMatchIdx + 1, 'left');
+      });
+
+      document.getElementById('btn-search-case').addEventListener('click', (e) => {
+        state.search.caseSensitive = !state.search.caseSensitive;
+        e.currentTarget.classList.toggle('bg-indigo-600', state.search.caseSensitive);
+        e.currentTarget.classList.toggle('text-white', state.search.caseSensitive);
+        e.currentTarget.classList.toggle('border-indigo-600', state.search.caseSensitive);
+        state.search.pageBoxCache.clear();
+        executeSearch(true);
+      });
+
+      document.getElementById('btn-search-word').addEventListener('click', (e) => {
+        state.search.wholeWord = !state.search.wholeWord;
+        e.currentTarget.classList.toggle('bg-indigo-600', state.search.wholeWord);
+        e.currentTarget.classList.toggle('text-white', state.search.wholeWord);
+        e.currentTarget.classList.toggle('border-indigo-600', state.search.wholeWord);
+        state.search.pageBoxCache.clear();
+        executeSearch(true);
       });
 
       // Sidebar Toggle & Tabs
@@ -1609,26 +2222,24 @@
       });
 
       document.getElementById('tab-bookmarks').addEventListener('click', () => {
-        state.activeSidebarTab = 'bookmarks';
         document.getElementById('panel-bookmarks').classList.remove('hidden');
         document.getElementById('panel-notes').classList.add('hidden');
         document.getElementById('tab-bookmarks').className =
-          'sidebar-tab flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-sm border border-slate-200/80 flex items-center justify-center gap-1.5';
+          'flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex items-center justify-center gap-1';
         document.getElementById('tab-notes').className =
-          'sidebar-tab flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1.5';
+          'flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1';
       });
 
       document.getElementById('tab-notes').addEventListener('click', () => {
-        state.activeSidebarTab = 'notes';
         document.getElementById('panel-notes').classList.remove('hidden');
         document.getElementById('panel-bookmarks').classList.add('hidden');
         document.getElementById('tab-notes').className =
-          'sidebar-tab flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-sm border border-slate-200/80 flex items-center justify-center gap-1.5';
+          'flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex items-center justify-center gap-1';
         document.getElementById('tab-bookmarks').className =
-          'sidebar-tab flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1.5';
+          'flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1';
       });
 
-      // View Mode Toggle: Single vs Split View
+      // Single vs Split View
       const btnSingle = document.getElementById('btn-view-single');
       const btnSplit = document.getElementById('btn-view-split');
       const paneLeft = document.getElementById('pane-left');
@@ -1640,10 +2251,10 @@
         paneRight.classList.add('hidden');
         divider.classList.add('hidden');
         paneLeft.style.width = '100%';
-        btnSingle.classList.add('bg-indigo-600', 'text-white', 'shadow-sm');
-        btnSingle.classList.remove('text-slate-300');
-        btnSplit.classList.remove('bg-indigo-600', 'text-white', 'shadow-sm');
-        btnSplit.classList.add('text-slate-300');
+        btnSingle.classList.add('bg-indigo-600', 'text-white', 'shadow-2xs');
+        btnSingle.classList.remove('text-slate-600');
+        btnSplit.classList.remove('bg-indigo-600', 'text-white', 'shadow-2xs');
+        btnSplit.classList.add('text-slate-600');
       });
 
       btnSplit.addEventListener('click', () => {
@@ -1652,37 +2263,35 @@
         divider.classList.remove('hidden');
         paneLeft.style.width = '50%';
         paneRight.style.width = '50%';
-        btnSplit.classList.add('bg-indigo-600', 'text-white', 'shadow-sm');
-        btnSplit.classList.remove('text-slate-300');
-        btnSingle.classList.remove('bg-indigo-600', 'text-white', 'shadow-sm');
-        btnSingle.classList.add('text-slate-300');
+        btnSplit.classList.add('bg-indigo-600', 'text-white', 'shadow-2xs');
+        btnSplit.classList.remove('text-slate-600');
+        btnSingle.classList.remove('bg-indigo-600', 'text-white', 'shadow-2xs');
+        btnSingle.classList.add('text-slate-600');
+        updateVirtualizedPane('right', true);
       });
 
-      // Draggable Split Divider Logic
-      let isResizingSplit = false;
+      // Draggable Split Divider
+      let isResizing = false;
       divider.addEventListener('mousedown', (e) => {
         e.preventDefault();
-        isResizingSplit = true;
+        isResizing = true;
         divider.classList.add('dragging');
       });
-
       document.addEventListener('mousemove', (e) => {
-        if (!isResizingSplit) return;
-        const containerRect = readerContainer.getBoundingClientRect();
-        const relX = e.clientX - containerRect.left;
-        const pct = Math.max(22, Math.min(78, (relX / containerRect.width) * 100));
+        if (!isResizing) return;
+        const rect = readerContainer.getBoundingClientRect();
+        const pct = Math.max(22, Math.min(78, ((e.clientX - rect.left) / rect.width) * 100));
         paneLeft.style.width = `${pct}%`;
         paneRight.style.width = `${100 - pct}%`;
       });
-
       document.addEventListener('mouseup', () => {
-        if (isResizingSplit) {
-          isResizingSplit = false;
+        if (isResizing) {
+          isResizing = false;
           divider.classList.remove('dragging');
         }
       });
 
-      // Pane Header Controls (Prev, Next, Zoom, Fit, Bookmark)
+      // Pane Header Controls
       document.querySelectorAll('.pane-ctrl').forEach((btn) => {
         btn.addEventListener('click', () => {
           if (!state.pdfDoc) return;
@@ -1695,9 +2304,9 @@
           if (action === 'zoom-in') setPaneZoom(paneId, pane.zoom + 0.15);
           if (action === 'zoom-out') setPaneZoom(paneId, pane.zoom - 0.15);
           if (action === 'fit-width') {
-            const scrollW = document.getElementById(`${paneId}-scroll-container`).clientWidth - 40;
-            const baseW = state.pageDimensions[pane.currentPage - 1]?.width || 612;
-            setPaneZoom(paneId, scrollW / baseW);
+            const viewW = document.getElementById(`${paneId}-scroll-container`).clientWidth - 40;
+            const baseW = state.baseWidths[pane.currentPage] || 612;
+            setPaneZoom(paneId, viewW / baseW);
           }
           if (action === 'bookmark') {
             openBookmarkModal(pane.currentPage);
@@ -1705,45 +2314,53 @@
         });
       });
 
-      // Direct Page Jump Inputs & Scroll Listeners
+      // Page Input (supports both PDF page e.g. "42" and printed Book page e.g. "b15" or "p15")
       ['left', 'right'].forEach((paneId) => {
         const input = document.getElementById(`${paneId}-page-input`);
-        input.addEventListener('change', () => {
-          jumpPaneToPage(paneId, input.value);
-        });
+        const parseAndJump = () => {
+          const raw = input.value.trim().toLowerCase();
+          if (raw.startsWith('b') || raw.startsWith('p')) {
+            const bookNum = parseInt(raw.slice(1), 10);
+            if (!isNaN(bookNum)) {
+              jumpPaneToPage(paneId, bookNum + state.studyData.pageOffset - 1);
+              return;
+            }
+          }
+          jumpPaneToPage(paneId, raw);
+        };
+        input.addEventListener('change', parseAndJump);
         input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') jumpPaneToPage(paneId, input.value);
+          if (e.key === 'Enter') parseAndJump();
         });
 
-        const scrollContainer = document.getElementById(`${paneId}-scroll-container`);
-        let scrollTimeout;
-        scrollContainer.addEventListener('scroll', () => {
-          clearTimeout(scrollTimeout);
-          scrollTimeout = setTimeout(() => updateActiveVisiblePage(paneId), 60);
-        });
+        document.getElementById(`${paneId}-scroll-container`).addEventListener(
+          'scroll',
+          () => handlePaneScroll(paneId),
+          { passive: true }
+        );
       });
 
-      // Book Page Offset Calibration
+      // Textbook Page Offset Calibration
       document.getElementById('page-offset-input').addEventListener('change', (e) => {
         const val = Math.max(1, parseInt(e.target.value, 10) || 1);
         e.target.value = val;
         state.studyData.pageOffset = val;
-        saveStudyData();
+        scheduleSaveStudyData();
         syncPanePageIndicators('left');
         syncPanePageIndicators('right');
-        showToast(`Book Page 1 calibrated to PDF Page ${val}`);
+        showToast(`Book Page 1 aligned to PDF Page ${val}`);
       });
 
-      // Bookmark Modal Handlers
+      // Bookmark Modal
       function openBookmarkModal(pageNum) {
         state.pendingBookmarkPage = pageNum;
         const bookPage = pageNum - state.studyData.pageOffset + 1;
         document.getElementById('bookmark-modal-subtitle').textContent =
           bookPage >= 1 ? `PDF Page ${pageNum} (Printed Book Page ${bookPage})` : `PDF Page ${pageNum}`;
-        const labelInput = document.getElementById('bookmark-label-input');
-        labelInput.value = '';
+        const input = document.getElementById('bookmark-label-input');
+        input.value = '';
         document.getElementById('bookmark-modal').classList.remove('hidden');
-        setTimeout(() => labelInput.focus(), 50);
+        setTimeout(() => input.focus(), 40);
       }
 
       const closeBookmarkModal = () => document.getElementById('bookmark-modal').classList.add('hidden');
@@ -1758,7 +2375,7 @@
           label,
           page: state.pendingBookmarkPage,
         });
-        saveStudyData();
+        scheduleSaveStudyData();
         closeBookmarkModal();
         showToast(`Saved bookmark "${label}"`, 'success');
       };
@@ -1768,7 +2385,7 @@
         if (e.key === 'Enter') confirmBookmark();
       });
 
-      // Margin Note Modal Handlers
+      // Margin Note Modal
       const closeNoteModal = () => {
         document.getElementById('note-modal').classList.add('hidden');
         state.editingNoteId = null;
@@ -1780,8 +2397,8 @@
         const note = state.studyData.notes.find((n) => n.id === state.editingNoteId);
         if (note) {
           note.text = document.getElementById('note-textarea').value.trim();
-          saveStudyData();
-          rerenderPageAnnotationsAcrossPanes(note.page);
+          scheduleSaveStudyData();
+          refreshPageAnnotationsAcrossPanes(note.page);
           showToast('Margin note saved', 'success');
         }
         closeNoteModal();
@@ -1790,10 +2407,10 @@
       document.getElementById('delete-note-btn').addEventListener('click', () => {
         const note = state.studyData.notes.find((n) => n.id === state.editingNoteId);
         if (note) {
-          const pageNum = note.page;
+          const p = note.page;
           state.studyData.notes = state.studyData.notes.filter((n) => n.id !== note.id);
-          saveStudyData();
-          rerenderPageAnnotationsAcrossPanes(pageNum);
+          scheduleSaveStudyData();
+          refreshPageAnnotationsAcrossPanes(p);
           showToast('Margin note deleted');
         }
         closeNoteModal();
@@ -1802,11 +2419,11 @@
       // Export / Import JSON Backup
       document.getElementById('btn-export-json').addEventListener('click', () => {
         if (!state.fileKey) {
-          showToast('Open a PDF first before exporting notes.', 'warn');
+          showToast('Load a PDF first before exporting.', 'warn');
           return;
         }
         const payload = {
-          app: 'ScholarSplit',
+          app: 'ScholarSplitTurbo',
           exportedAt: new Date().toISOString(),
           fileName: state.fileName,
           studyData: state.studyData,
@@ -1815,34 +2432,32 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${state.fileName.replace(/\.pdf$/i, '')}_notes.json`;
+        a.download = `${state.fileName.replace(/\.pdf$/i, '')}_study_backup.json`;
         a.click();
         URL.revokeObjectURL(url);
-        showToast('Exported bookmarks & annotations JSON', 'success');
+        showToast('Exported JSON backup', 'success');
       });
 
       document.getElementById('import-json-input').addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          const text = await file.text();
-          const parsed = JSON.parse(text);
-          if (!parsed.studyData) throw new Error('Invalid format');
+          const parsed = JSON.parse(await file.text());
+          if (!parsed.studyData) throw new Error('Invalid JSON');
           state.studyData = {
-            pageOffset: parsed.studyData.pageOffset || 1,
-            bookmarks: parsed.studyData.bookmarks || [],
-            highlights: parsed.studyData.highlights || [],
-            stamps: parsed.studyData.stamps || [],
-            notes: parsed.studyData.notes || [],
+            ...state.studyData,
+            ...parsed.studyData,
           };
-          document.getElementById('page-offset-input').value = state.studyData.pageOffset;
-          saveStudyData();
-          for (let p = 1; p <= state.totalPages; p++) {
-            rerenderPageAnnotationsAcrossPanes(p);
-          }
+          document.getElementById('page-offset-input').value = state.studyData.pageOffset || 1;
+          scheduleSaveStudyData();
+          ['left', 'right'].forEach((paneId) => {
+            for (const [pageNum, slot] of state.panes[paneId].mountedSlots.entries()) {
+              renderAnnotationsOnSlot(slot, pageNum);
+            }
+          });
           syncPanePageIndicators('left');
           syncPanePageIndicators('right');
-          showToast('Imported study notes & bookmarks!', 'success');
+          showToast('Imported study data!', 'success');
         } catch {
           showToast('Invalid JSON backup file.', 'warn');
         } finally {
@@ -1851,15 +2466,15 @@
       });
     }
 
-    // ==================== BOOTSTRAP ON LOAD ====================
+    // ==================== BOOTSTRAP ====================
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
       initEventListeners();
 
-      // Restore previous session PDF from IndexedDB if available
-      const cached = await loadCachedPdfFromIDB();
-      if (cached && cached.buffer) {
-        await loadPdfFromArrayBuffer(cached.buffer, cached.fileName, false);
+      // Auto-restore last opened textbook from IndexedDB
+      const recent = await idbGet('lastFile', 'recent');
+      if (recent && recent.blob) {
+        await loadPdfBlob(recent.blob, recent.fileName, false);
       }
     });
   </script>
