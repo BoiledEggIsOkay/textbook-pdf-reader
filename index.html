@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScholarSplit — High-Speed Academic Textbook PDF Reader</title>
+  <title>ScholarSplit — Ultra-Fast Academic Textbook PDF Reader</title>
 
   <!-- Google Fonts: Inter & JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -16,6 +16,9 @@
   <!-- PDF.js v3.11.174 -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf_viewer.min.css" />
+
+  <!-- pdf-lib for generating rich multi-page sample textbook with outline & Roman page labels -->
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
@@ -34,7 +37,7 @@
   </script>
 
   <style>
-    /* Calm academic scrollbars */
+    /* Refined academic scrollbars */
     ::-webkit-scrollbar {
       width: 8px;
       height: 8px;
@@ -54,16 +57,16 @@
       font-variant-numeric: tabular-nums;
     }
 
-    /* Virtualized Page Slot inside scroll spacer */
+    /* Virtualized Page Slot with strict CSS containment for zero-recalc 60fps scrolling */
     .page-slot {
       position: absolute;
       left: 50%;
       transform: translateX(-50%);
       background-color: #ffffff;
-      box-shadow: 0 4px 14px -2px rgba(15, 23, 42, 0.12), 0 1px 4px -1px rgba(15, 23, 42, 0.06);
+      box-shadow: 0 4px 16px -2px rgba(15, 23, 42, 0.12), 0 1px 4px -1px rgba(15, 23, 42, 0.06);
       border-radius: 4px;
       overflow: hidden;
-      contain: layout style;
+      contain: strict;
     }
 
     .page-slot canvas {
@@ -72,7 +75,23 @@
       height: 100%;
     }
 
-    /* PDF.js Text Layer */
+    /* Subtle draft indicator badge during 0.4x quick pass */
+    .draft-badge {
+      position: absolute;
+      bottom: 8px;
+      right: 8px;
+      z-index: 5;
+      font-size: 10px;
+      font-family: 'JetBrains Mono', monospace;
+      padding: 2px 6px;
+      border-radius: 9999px;
+      background: rgba(15, 23, 42, 0.65);
+      color: #f8fafc;
+      pointer-events: none;
+      backdrop-filter: blur(2px);
+    }
+
+    /* PDF.js Text Layer (mounted on-demand when stationary) */
     .page-slot .textLayer {
       position: absolute;
       inset: 0;
@@ -99,13 +118,13 @@
     .search-hit-box {
       position: absolute;
       background-color: rgba(250, 204, 21, 0.45);
-      border-bottom: 1.5px solid rgba(202, 138, 4, 0.7);
+      border-bottom: 1.5px solid rgba(202, 138, 4, 0.75);
       border-radius: 2px;
       mix-blend-mode: multiply;
     }
 
     .search-hit-box.active-match {
-      background-color: rgba(249, 115, 22, 0.58);
+      background-color: rgba(249, 115, 22, 0.62);
       outline: 2px solid #ea580c;
       outline-offset: 1px;
       z-index: 2;
@@ -135,7 +154,7 @@
       opacity: 0.75;
     }
 
-    /* Cursors per active tool */
+    /* Tool Cursors */
     .tool-highlight .annotation-layer {
       cursor: crosshair;
     }
@@ -202,9 +221,9 @@
         <div class="hidden sm:block">
           <div class="flex items-center gap-1.5">
             <h1 class="text-sm font-bold tracking-tight text-slate-900 leading-none">ScholarSplit</h1>
-            <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">TURBO</span>
+            <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80">ULTRA</span>
           </div>
-          <p id="doc-title-display" class="text-[11px] text-slate-500 truncate max-w-[165px] mt-0.5">No textbook loaded</p>
+          <p id="doc-title-display" class="text-[11px] text-slate-500 truncate max-w-[160px] mt-0.5">No textbook loaded</p>
         </div>
       </div>
 
@@ -215,8 +234,8 @@
         <input id="file-input" type="file" accept="application/pdf" class="hidden" />
       </label>
 
-      <!-- Load Built-In Sample Workbook -->
-      <button id="btn-load-sample" title="Load instant 4-page Calculus & Linear Algebra sample workbook"
+      <!-- Load Rich 6-Page Sample Workbook -->
+      <button id="btn-load-sample" title="Load 6-page Calculus & Linear Algebra textbook with Roman front matter, Chapter Outline, Exercises & Answer Key"
         class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-indigo-200/80 transition flex items-center gap-1.5">
         <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
         <span class="hidden md:inline">Sample Textbook</span>
@@ -241,11 +260,11 @@
       <div class="flex items-center gap-1 px-1.5 border-r border-slate-300">
         <button data-color="yellow" title="Pastel Yellow"
           class="color-swatch w-3.5 h-3.5 rounded-full bg-amber-300 ring-2 ring-slate-800 scale-110 transition"></button>
-        <button data-color="mint" title="Pastel Mint"
+        <button data-color="mint" title="Pastel Green"
           class="color-swatch w-3.5 h-3.5 rounded-full bg-emerald-300 opacity-75 hover:opacity-100 transition"></button>
         <button data-color="pink" title="Pastel Pink"
           class="color-swatch w-3.5 h-3.5 rounded-full bg-pink-300 opacity-75 hover:opacity-100 transition"></button>
-        <button data-color="sky" title="Pastel Sky"
+        <button data-color="sky" title="Pastel Blue"
           class="color-swatch w-3.5 h-3.5 rounded-full bg-sky-300 opacity-75 hover:opacity-100 transition"></button>
       </div>
 
@@ -279,8 +298,8 @@
       </button>
     </div>
 
-    <!-- Right: Ctrl+F Search Trigger, Index Status Pill, Page Offset & Split Mode -->
-    <div class="flex items-center gap-2">
+    <!-- Right: Ctrl+F Search Trigger, Index Status Pill, Page Offset, Sync Zoom & Split Mode -->
+    <div class="flex items-center gap-1.5">
       <!-- Ctrl+F Search Button -->
       <button id="btn-open-search" title="Full-Textbook Search (Ctrl+F / Cmd+F)"
         class="bg-slate-100 hover:bg-slate-200/80 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition">
@@ -289,20 +308,27 @@
         <kbd class="hidden sm:inline-block text-[10px] font-mono bg-white px-1 py-0.2 rounded border border-slate-300 text-slate-500">Ctrl+F</kbd>
       </button>
 
-      <!-- Compact Indexer Performance Pill -->
-      <div id="index-status-pill" title="Background full-text search index status"
-        class="hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-mono tabular-nums text-slate-600">
+      <!-- Compact Worker Indexer Status Pill -->
+      <div id="index-status-pill" title="Off-thread Web Worker full-text search index status"
+        class="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-mono tabular-nums text-slate-600">
         <span id="index-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
         <span id="index-status-text">Idle</span>
       </div>
 
-      <!-- Textbook Page Offset Input -->
-      <div class="hidden sm:flex items-center gap-1 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200 text-xs"
-           title="Calibrate printed Book Page 1 to its PDF page number">
-        <span class="text-slate-500 text-[11px]">Book p.1 = PDF</span>
+      <!-- Manual Page Offset Fallback Input -->
+      <div id="page-offset-wrapper" class="hidden sm:flex items-center gap-1 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200 text-xs"
+           title="Fallback offset when PDF lacks embedded page labels: Printed Book Page 1 = PDF Page N">
+        <span class="text-slate-500 text-[11px]">p.1 = PDF</span>
         <input id="page-offset-input" type="number" min="1" value="1"
-          class="w-11 bg-white text-slate-800 text-center font-mono tabular-nums text-xs rounded px-1 py-0.5 border border-slate-300 focus:outline-none focus:border-indigo-500" />
+          class="w-10 bg-white text-slate-800 text-center font-mono tabular-nums text-xs rounded px-1 py-0.5 border border-slate-300 focus:outline-none focus:border-indigo-500" />
       </div>
+
+      <!-- Sync Zoom Toggle -->
+      <button id="btn-sync-zoom" title="Sync Zoom Across Left & Right Panes"
+        class="px-2 py-1 rounded-lg text-xs font-medium border border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/70 flex items-center gap-1 transition">
+        <i data-lucide="link-2" class="w-3.5 h-3.5"></i>
+        <span class="hidden lg:inline">Sync</span>
+      </button>
 
       <!-- Single / Split Toggle -->
       <div class="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
@@ -321,20 +347,17 @@
   </header>
 
   <!-- ==================== FLOATING CTRL+F SEARCH BAR & RESULTS POPOVER ==================== -->
-  <div id="search-popover" class="hidden fixed top-14 right-4 z-40 w-[390px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-    <!-- Search Input Row -->
+  <div id="search-popover" class="hidden fixed top-14 right-4 z-40 w-[400px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
     <div class="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5">
       <i data-lucide="search" class="w-4 h-4 text-indigo-600 shrink-0 ml-1"></i>
       <input id="search-input" type="text" placeholder="Search entire textbook (Enter / Shift+Enter)..."
         class="flex-1 bg-transparent text-xs text-slate-900 placeholder-slate-400 focus:outline-none px-1 py-1" />
 
-      <!-- Case Sensitive Toggle (Aa) -->
       <button id="btn-search-case" title="Case Sensitive (Aa)"
         class="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition">
         Aa
       </button>
 
-      <!-- Whole Word Toggle (\b) -->
       <button id="btn-search-word" title="Whole Word (\b)"
         class="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition">
         \b
@@ -346,7 +369,6 @@
       </button>
     </div>
 
-    <!-- Match Counter, Navigation & Indexing Progress -->
     <div class="px-3 py-1.5 bg-white border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
       <div class="flex items-center gap-2">
         <span id="search-counter" class="font-mono tabular-nums font-medium text-slate-700">0 matches</span>
@@ -364,7 +386,6 @@
       </div>
     </div>
 
-    <!-- Live Snippet Results List -->
     <div id="search-results-list" class="max-h-72 overflow-y-auto divide-y divide-slate-100">
       <div class="p-6 text-center text-xs text-slate-400">
         Type any theorem, formula, or problem number to search across all pages.
@@ -376,23 +397,51 @@
   <div class="flex-1 flex overflow-hidden relative">
 
     <!-- COLLAPSIBLE LEFT SIDEBAR -->
-    <aside id="sidebar" class="w-72 bg-white border-r border-slate-200 flex flex-col shrink-0 z-20">
-      <!-- Sidebar Tabs -->
-      <div class="flex border-b border-slate-200 bg-slate-50 p-1 gap-1">
-        <button id="tab-bookmarks" class="flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex items-center justify-center gap-1">
-          <i data-lucide="bookmark" class="w-3.5 h-3.5"></i>
-          <span>Bookmarks</span>
-          <span id="badge-bookmarks" class="bg-indigo-100 text-indigo-700 px-1.5 rounded-full text-[10px] tabular-nums">0</span>
+    <aside id="sidebar" class="w-80 bg-white border-r border-slate-200 flex flex-col shrink-0 z-20">
+      <!-- 4-Tab Sidebar Navigation: Contents, Bookmarks, Notes & Marks, Search -->
+      <div class="grid grid-cols-4 border-b border-slate-200 bg-slate-50 p-1 gap-1">
+        <button data-sb-tab="contents" class="sb-tab-btn py-1.5 px-1 rounded-lg text-[11px] font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex flex-col items-center justify-center gap-0.5">
+          <i data-lucide="list-tree" class="w-3.5 h-3.5"></i>
+          <span>Contents</span>
         </button>
-        <button id="tab-notes" class="flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1">
-          <i data-lucide="sticky-note" class="w-3.5 h-3.5"></i>
-          <span>Notes &amp; Marks</span>
-          <span id="badge-notes" class="bg-slate-200 text-slate-700 px-1.5 rounded-full text-[10px] tabular-nums">0</span>
+        <button data-sb-tab="bookmarks" class="sb-tab-btn py-1.5 px-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-slate-900 flex flex-col items-center justify-center gap-0.5">
+          <div class="flex items-center gap-0.5">
+            <i data-lucide="bookmark" class="w-3.5 h-3.5"></i>
+            <span id="badge-bookmarks" class="bg-slate-200 text-slate-700 px-1 rounded-full text-[9px] tabular-nums">0</span>
+          </div>
+          <span>Pinned</span>
+        </button>
+        <button data-sb-tab="notes" class="sb-tab-btn py-1.5 px-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-slate-900 flex flex-col items-center justify-center gap-0.5">
+          <div class="flex items-center gap-0.5">
+            <i data-lucide="sticky-note" class="w-3.5 h-3.5"></i>
+            <span id="badge-notes" class="bg-slate-200 text-slate-700 px-1 rounded-full text-[9px] tabular-nums">0</span>
+          </div>
+          <span>Notes</span>
+        </button>
+        <button data-sb-tab="search" class="sb-tab-btn py-1.5 px-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-slate-900 flex flex-col items-center justify-center gap-0.5">
+          <i data-lucide="search" class="w-3.5 h-3.5"></i>
+          <span>Search</span>
         </button>
       </div>
 
-      <!-- Bookmarks Tab Panel -->
-      <div id="panel-bookmarks" class="flex-1 overflow-y-auto p-3 space-y-2.5">
+      <!-- TAB 1: BUILT-IN TABLE OF CONTENTS (pdfDoc.getOutline()) -->
+      <div id="panel-contents" class="sb-panel flex-1 flex flex-col overflow-hidden">
+        <div class="p-2.5 border-b border-slate-100 bg-white">
+          <div class="relative">
+            <i data-lucide="filter" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+            <input id="outline-filter-input" type="text" placeholder="Filter chapters & sections..."
+              class="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500" />
+          </div>
+        </div>
+        <div id="outline-list" class="flex-1 overflow-y-auto p-2.5 space-y-1">
+          <div class="text-center py-10 px-3 text-slate-400 text-xs">
+            Open a textbook PDF to inspect its chapter &amp; section outline.
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: PINNED BOOKMARKS -->
+      <div id="panel-bookmarks" class="sb-panel hidden flex-1 overflow-y-auto p-3 space-y-2.5">
         <div class="bg-indigo-50/70 border border-indigo-100 rounded-xl p-2.5 text-xs text-indigo-950">
           <p class="font-semibold flex items-center gap-1.5">
             <i data-lucide="columns-2" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i>
@@ -405,9 +454,8 @@
         <div id="bookmarks-list" class="space-y-2"></div>
       </div>
 
-      <!-- Notes & Marks Tab Panel -->
-      <div id="panel-notes" class="hidden flex-1 overflow-y-auto p-3 space-y-3">
-        <!-- Quick Tally Bar -->
+      <!-- TAB 3: NOTES & GRADING MARKS -->
+      <div id="panel-notes" class="sb-panel hidden flex-1 overflow-y-auto p-3 space-y-3">
         <div class="grid grid-cols-4 gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2 text-center">
           <div>
             <div id="tally-check" class="text-xs font-bold font-mono tabular-nums text-emerald-600">0</div>
@@ -426,18 +474,39 @@
             <div class="text-[10px] text-slate-500">Highlights</div>
           </div>
         </div>
-
         <div id="notes-list" class="space-y-2"></div>
       </div>
 
-      <!-- Backup Footer -->
+      <!-- TAB 4: SIDEBAR FULL-TEXT SEARCH -->
+      <div id="panel-search" class="sb-panel hidden flex-1 flex flex-col overflow-hidden">
+        <div class="p-2.5 border-b border-slate-200 bg-slate-50 space-y-2">
+          <div class="flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2 py-1 focus-within:border-indigo-500">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i>
+            <input id="sidebar-search-input" type="text" placeholder="Search all pages..."
+              class="flex-1 text-xs bg-transparent focus:outline-none text-slate-800" />
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-slate-500">
+            <span id="sidebar-search-count" class="font-mono tabular-nums">0 matches</span>
+            <button onclick="document.getElementById('btn-open-search').click()" class="text-indigo-600 hover:underline font-medium">
+              Open Floating Bar
+            </button>
+          </div>
+        </div>
+        <div id="sidebar-search-results" class="flex-1 overflow-y-auto divide-y divide-slate-100">
+          <div class="p-6 text-center text-xs text-slate-400">
+            Search formulas, definitions, or problem numbers across the entire book.
+          </div>
+        </div>
+      </div>
+
+      <!-- Backup & Cache Footer -->
       <div class="p-3 border-t border-slate-200 bg-slate-50 space-y-2">
         <div class="flex items-center justify-between text-[11px] text-slate-500">
           <span id="save-status-text" class="flex items-center gap-1.5">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
             IndexedDB synced
           </span>
-          <span id="stats-summary" class="font-mono tabular-nums">0✓ · 0✗ · 0?</span>
+          <span id="cache-telemetry" class="font-mono tabular-nums text-[10px] text-slate-400" title="Cached HiDPI ImageBitmaps">0/18 GPU</span>
         </div>
         <div class="grid grid-cols-2 gap-1.5">
           <button id="btn-export-json" class="px-2 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition shadow-2xs">
@@ -458,13 +527,13 @@
 
       <!-- Empty State / Drag & Drop Overlay -->
       <div id="empty-state" class="absolute inset-0 z-10 flex items-center justify-center p-6 bg-[#f4f5f7]/95 backdrop-blur-xs">
-        <div id="drop-zone-box" class="max-w-lg w-full bg-white border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-2xl p-8 text-center shadow-sm transition">
+        <div id="drop-zone-box" class="max-w-xl w-full bg-white border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-2xl p-8 text-center shadow-sm transition">
           <div class="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-4">
             <i data-lucide="zap" class="w-7 h-7"></i>
           </div>
-          <h2 class="text-lg font-bold text-slate-900">Instant-Load 600+ Page Textbook Reader</h2>
+          <h2 class="text-lg font-bold text-slate-900">Ultra-Fast 600+ Page Textbook Reader</h2>
           <p class="text-sm text-slate-500 mt-1.5 leading-relaxed">
-            Drop any large textbook PDF here. Streaming range-loading, DOM virtualization, and idle background indexing open huge PDFs in under a second with instant <kbd class="px-1.5 py-0.5 text-xs font-mono bg-slate-100 border border-slate-300 rounded">Ctrl+F</kbd> search.
+            Drop any large textbook PDF here. Engineered with 64 KB range streaming, unconditional <code class="text-xs font-mono bg-slate-100 px-1 rounded">0.4x</code> draft-first rendering, an 18-page <code class="text-xs font-mono bg-slate-100 px-1 rounded">ImageBitmap</code> flip cache, native chapter outlines, and an off-thread Web Worker <kbd class="px-1.5 py-0.5 text-xs font-mono bg-slate-100 border border-slate-300 rounded">Ctrl+F</kbd> search engine.
           </p>
           <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
             <label class="cursor-pointer bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-xs">
@@ -474,7 +543,7 @@
             </label>
             <button id="empty-sample-btn" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-xs">
               <i data-lucide="sparkles" class="w-4 h-4"></i>
-              <span>Load Sample Workbook</span>
+              <span>Load 6-Page Sample Workbook</span>
             </button>
           </div>
         </div>
@@ -489,15 +558,15 @@
               <i data-lucide="chevron-left" class="w-4 h-4"></i>
             </button>
             <div class="flex items-center gap-1 text-xs">
-              <input id="left-page-input" type="text" value="1" title="Enter PDF page (e.g. 42) or Book page (e.g. b12)"
-                class="w-12 text-center font-mono tabular-nums bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
+              <input id="left-page-input" type="text" value="1" title="Jump by printed page label (e.g. ii, 142) or PDF page (e.g. #168)"
+                class="w-14 text-center font-mono tabular-nums bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
               <span class="text-slate-400 tabular-nums">/ <span id="left-total-pages">0</span></span>
             </div>
             <button data-pane="left" data-action="next" title="Next Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="chevron-right" class="w-4 h-4"></i>
             </button>
             <span id="left-book-page-badge" class="hidden sm:inline-block text-[11px] font-mono tabular-nums text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-              Book p.1
+              PDF #1
             </span>
           </div>
 
@@ -539,15 +608,15 @@
               <i data-lucide="chevron-left" class="w-4 h-4"></i>
             </button>
             <div class="flex items-center gap-1 text-xs">
-              <input id="right-page-input" type="text" value="1" title="Enter PDF page (e.g. 618) or Book page (e.g. b590)"
-                class="w-12 text-center font-mono tabular-nums bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
+              <input id="right-page-input" type="text" value="1" title="Jump by printed page label (e.g. A-12, 618) or PDF page (e.g. #640)"
+                class="w-14 text-center font-mono tabular-nums bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-slate-800 focus:outline-none focus:border-indigo-500" />
               <span class="text-slate-400 tabular-nums">/ <span id="right-total-pages">0</span></span>
             </div>
             <button data-pane="right" data-action="next" title="Next Page" class="pane-ctrl p-1 rounded hover:bg-slate-100 text-slate-600">
               <i data-lucide="chevron-right" class="w-4 h-4"></i>
             </button>
             <span id="right-book-page-badge" class="hidden sm:inline-block text-[11px] font-mono tabular-nums text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-              Book p.1
+              PDF #1
             </span>
           </div>
 
@@ -633,12 +702,14 @@
 
   <!-- ==================== APPLICATION ENGINE ==================== -->
   <script>
-    // Configure PDF.js Worker v3.11.174
-    pdfjsLib.GlobalWorkerOptions.workerSrc =
-      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const PDFJS_VERSION = '3.11.174';
+    const PDFJS_CDN_BASE = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}`;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `${PDFJS_CDN_BASE}/pdf.worker.min.js`;
 
     const PAGE_GAP = 18;
     const OVERSCAN = 1;
+    const DRAFT_SCALE = 0.4;       // Unconditional 0.4x draft pass for <8ms initial paint
+    const BITMAP_CACHE_MAX = 18;   // LRU cache of 18 GPU ImageBitmaps for <1ms page flips
 
     const HIGHLIGHT_COLORS = {
       yellow: 'rgba(253, 224, 71, 0.45)',
@@ -657,15 +728,24 @@
       fileName: '',
       totalPages: 0,
 
-      // Lazy page dimensions (typed Float32Arrays for near-zero memory overhead on 1000+ pages)
+      // Lazy page dimensions (typed Float32Arrays for minimal RAM on 1000+ pages)
       baseWidths: null,
       baseHeights: null,
-      pageMeasured: null, // Uint8Array(totalPages + 1) -> 1 if exact size measured
+      pageMeasured: null,
+
+      // Native PDF Metadata: Embedded Page Labels & Chapter Outline
+      pageLabels: null,          // Array of strings (0-indexed by PDF.js -> 1-indexed lookup helper)
+      labelToPageMap: new Map(), // lowercase label -> 1-based PDF page number
+      outlineItems: [],          // Flattened tree: [{ title, depth, page, label }]
+
+      // LRU ImageBitmap Cache: key = `${pageNum}_${scaleKey}` -> { bitmap, width, height }
+      bitmapCache: new Map(),
 
       // Workspace UI
       viewMode: 'split',
       sidebarOpen: true,
-      activeSidebarTab: 'bookmarks',
+      activeSidebarTab: 'contents',
+      syncZoom: false,
 
       // Annotation Tools
       activeTool: 'select',      // 'select' | 'highlight' | 'stamp' | 'note' | 'eraser'
@@ -679,7 +759,7 @@
           zoom: 1.0,
           cumulativeTops: null,
           totalHeight: 0,
-          mountedSlots: new Map(), // pageNum -> { el, canvas, renderTask, hiDpiDone }
+          mountedSlots: new Map(),
           isScrolling: false,
           scrollIdleTimer: null,
           rafPending: false,
@@ -696,41 +776,97 @@
         },
       },
 
-      // Persistent Study Data (stored in IndexedDB per textbook)
+      // Persistent Study Data (IndexedDB per textbook)
       studyData: {
         pageOffset: 1,
         lastLeftPage: 1,
         lastRightPage: 1,
         leftZoom: null,
         rightZoom: null,
-        bookmarks: [],   // [{ id, label, page }]
-        highlights: [],  // [{ id, page, color, rects: [{ x, y, w, h }] }]
-        stamps: [],      // [{ id, page, type, x, y }]
-        notes: [],       // [{ id, page, x, y, text }]
+        bookmarks: [],
+        highlights: [],
+        stamps: [],
+        notes: [],
       },
 
-      // Full-Text Search & Incremental Background Indexer
+      // Off-Thread Web Worker Search & Fallback Engine
       search: {
         isOpen: false,
         query: '',
         caseSensitive: false,
         wholeWord: false,
-        pageTexts: [],        // Array indexed by pageNum (1..totalPages) of normalized page strings
-        indexedFlags: null,   // Uint8Array(totalPages + 1) -> 1 if page text extracted
+        pageTexts: [],
+        indexedFlags: null,
         indexedCount: 0,
         indexerRunning: false,
         indexerSessionId: 0,
-        matches: [],          // [{ page, matchIndexOnPage, snippetBefore, snippetMatch, snippetAfter }]
+        worker: null,
+        matches: [],
         activeMatchIdx: -1,
-        pageBoxCache: new Map(), // `${pageNum}_${query}_${case}_${word}` -> [{ x, y, w, h }]
+        pageBoxCache: new Map(),
       },
 
       pendingBookmarkPage: null,
       editingNoteId: null,
     };
 
+    // ==================== LRU IMAGEBITMAP GPU CACHE ====================
+    function getBitmapCacheKey(pageNum, zoom) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const effectiveScale = +(zoom * dpr).toFixed(2);
+      return `${pageNum}_${effectiveScale}`;
+    }
+
+    function getCachedBitmap(pageNum, zoom) {
+      const key = getBitmapCacheKey(pageNum, zoom);
+      const entry = state.bitmapCache.get(key);
+      if (!entry) return null;
+      // Refresh LRU order
+      state.bitmapCache.delete(key);
+      state.bitmapCache.set(key, entry);
+      return entry;
+    }
+
+    function putCachedBitmap(pageNum, zoom, bitmap) {
+      const key = getBitmapCacheKey(pageNum, zoom);
+      if (state.bitmapCache.has(key)) {
+        const old = state.bitmapCache.get(key);
+        if (old && old.bitmap !== bitmap) {
+          try { old.bitmap.close(); } catch {}
+        }
+        state.bitmapCache.delete(key);
+      }
+      state.bitmapCache.set(key, { bitmap, width: bitmap.width, height: bitmap.height });
+
+      // Evict oldest GPU ImageBitmap when exceeding BITMAP_CACHE_MAX
+      while (state.bitmapCache.size > BITMAP_CACHE_MAX) {
+        const oldestKey = state.bitmapCache.keys().next().value;
+        const oldest = state.bitmapCache.get(oldestKey);
+        if (oldest && oldest.bitmap) {
+          try { oldest.bitmap.close(); } catch {}
+        }
+        state.bitmapCache.delete(oldestKey);
+      }
+      updateCacheTelemetry();
+    }
+
+    function clearBitmapCache() {
+      for (const [, entry] of state.bitmapCache.entries()) {
+        if (entry && entry.bitmap) {
+          try { entry.bitmap.close(); } catch {}
+        }
+      }
+      state.bitmapCache.clear();
+      updateCacheTelemetry();
+    }
+
+    function updateCacheTelemetry() {
+      const el = document.getElementById('cache-telemetry');
+      if (el) el.textContent = `${state.bitmapCache.size}/${BITMAP_CACHE_MAX} GPU`;
+    }
+
     // ==================== INDEXEDDB STORAGE ENGINE ====================
-    const DB_NAME = 'ScholarSplitTurboDB';
+    const DB_NAME = 'ScholarSplitUltraDB';
     const DB_VERSION = 1;
 
     function openDatabase() {
@@ -812,117 +948,240 @@
       }, 2400);
     }
 
-    // ==================== ZERO-DEPENDENCY SAMPLE TEXTBOOK PDF BUILDER ====================
-    function buildSampleTextbookBlob() {
-      const pagesContent = [
-        // Page 1: Cover & TOC
-        [
-          'BT /F2 20 Tf 54 720 Td (CALCULUS & LINEAR ALGEBRA WORKBOOK) Tj ET',
-          'BT /F1 11 Tf 54 696 Td (Academic Problem-Solving Edition  |  Split-Screen Study Guide) Tj ET',
-          'BT /F2 13 Tf 54 645 Td (Table of Contents) Tj ET',
-          'BT /F1 11 Tf 54 620 Td (PDF Page 1  ........................................  Cover & Quick Start Guide) Tj ET',
-          'BT /F1 11 Tf 54 598 Td (PDF Page 2  (Book p. 1)  .......................  Chapter 1: Derivatives & Chain Rule Exercises) Tj ET',
-          'BT /F1 11 Tf 54 576 Td (PDF Page 3  (Book p. 2)  .......................  Chapter 2: Integrals & Eigenvalues Exercises) Tj ET',
-          'BT /F1 11 Tf 54 554 Td (PDF Page 4  (Book p. 3)  .......................  Appendix A: Complete Answer Key) Tj ET',
-          'BT /F2 11 Tf 54 495 Td (Try Ctrl+F / Cmd+F right now: search for "eigenvalues" or "chain rule") Tj ET',
-        ].join('\n'),
+    // ==================== RICH 6-PAGE SAMPLE TEXTBOOK GENERATOR (pdf-lib) ====================
+    async function buildSampleTextbookBlob() {
+      const { PDFDocument, StandardFonts, rgb, PDFName, PDFArray, PDFNumber, PDFString } = PDFLib;
+      const pdfDoc = await PDFDocument.create();
+      const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+      const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-        // Page 2: Chapter 1 Exercises (Book Page 1)
-        [
-          'BT /F2 16 Tf 54 730 Td (Chapter 1: Derivatives & Chain Rule Exercises) Tj ET',
-          'BT /F1 10 Tf 54 710 Td (Printed Book Page 1  |  Compare with Answer Key on PDF Page 4) Tj ET',
-          'BT /F2 11 Tf 54 665 Td (1.1  Differentiate  f(x) = 4x^3 - 7x^2 + 5x - 9.) Tj ET',
-          'BT /F1 10 Tf 72 642 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 595 Td (1.2  Apply the product rule to  g(x) = (2x + 1) * sin(x).) Tj ET',
-          'BT /F1 10 Tf 72 572 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 525 Td (1.3  Use the chain rule to find dy/dx when  y = (3x^2 + 4)^5.) Tj ET',
-          'BT /F1 10 Tf 72 502 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 455 Td (1.4  Find the tangent slope of  h(x) = e^(2x)  at  x = 0.) Tj ET',
-          'BT /F1 10 Tf 72 432 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 385 Td (1.5  Evaluate the trigonometric limit:  lim (x -> 0) [ sin(5x) / x ].) Tj ET',
-          'BT /F1 10 Tf 72 362 Td (Work: ____________________________________________________) Tj ET',
-        ].join('\n'),
+      const addHeader = (page, title, subtitle) => {
+        page.drawText(title, { x: 54, y: 730, size: 17, font: fontBold, color: rgb(0.08, 0.11, 0.18) });
+        page.drawText(subtitle, { x: 54, y: 710, size: 10, font: fontRegular, color: rgb(0.38, 0.43, 0.52) });
+        page.drawLine({ start: { x: 54, y: 700 }, end: { x: 558, y: 700 }, thickness: 0.75, color: rgb(0.82, 0.85, 0.9) });
+      };
 
-        // Page 3: Chapter 2 Exercises (Book Page 2)
-        [
-          'BT /F2 16 Tf 54 730 Td (Chapter 2: Definite Integrals & Linear Algebra) Tj ET',
-          'BT /F1 10 Tf 54 710 Td (Printed Book Page 2  |  Compare with Answer Key on PDF Page 4) Tj ET',
-          'BT /F2 11 Tf 54 665 Td (2.1  Evaluate the definite integral from 0 to 3 of  (2x + 4) dx.) Tj ET',
-          'BT /F1 10 Tf 72 642 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 595 Td (2.2  Find the general antiderivative of  6x^2 - cos(x).) Tj ET',
-          'BT /F1 10 Tf 72 572 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 525 Td (2.3  Compute the determinant of matrix  A = [[4, 3], [2, 5]].) Tj ET',
-          'BT /F1 10 Tf 72 502 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 455 Td (2.4  Solve the linear system:  2x + y = 10  and  x - y = 2.) Tj ET',
-          'BT /F1 10 Tf 72 432 Td (Work: ____________________________________________________) Tj ET',
-          'BT /F2 11 Tf 54 385 Td (2.5  Find the eigenvalues of the diagonal matrix  D = [[7, 0], [0, -3]].) Tj ET',
-          'BT /F1 10 Tf 72 362 Td (Work: ____________________________________________________) Tj ET',
-        ].join('\n'),
-
-        // Page 4: Appendix A Answer Key (Book Page 3)
-        [
-          'BT /F2 16 Tf 54 730 Td (Appendix A: Complete Answer Key) Tj ET',
-          'BT /F1 10 Tf 54 710 Td (Printed Book Page 3  |  Keep open in Right Pane while grading Left Pane) Tj ET',
-          'BT /F2 12 Tf 54 668 Td (Chapter 1 Solutions: Derivatives & Chain Rule) Tj ET',
-          'BT /F1 11 Tf 64 644 Td (1.1   f\'(x) = 12x^2 - 14x + 5) Tj ET',
-          'BT /F1 11 Tf 64 622 Td (1.2   g\'(x) = 2*sin(x) + (2x + 1)*cos(x)) Tj ET',
-          'BT /F1 11 Tf 64 600 Td (1.3   dy/dx = 30x * (3x^2 + 4)^4  via chain rule) Tj ET',
-          'BT /F1 11 Tf 64 578 Td (1.4   h\'(0) = 2) Tj ET',
-          'BT /F1 11 Tf 64 556 Td (1.5   Limit = 5) Tj ET',
-          'BT /F2 12 Tf 54 505 Td (Chapter 2 Solutions: Definite Integrals & Linear Algebra) Tj ET',
-          'BT /F1 11 Tf 64 481 Td (2.1   [x^2 + 4x] from 0 to 3 = 21) Tj ET',
-          'BT /F1 11 Tf 64 459 Td (2.2   2x^3 - sin(x) + C) Tj ET',
-          'BT /F1 11 Tf 64 437 Td (2.3   det(A) = 20 - 6 = 14) Tj ET',
-          'BT /F1 11 Tf 64 415 Td (2.4   Solution: x = 4, y = 2) Tj ET',
-          'BT /F1 11 Tf 64 393 Td (2.5   Eigenvalues of D are lambda_1 = 7 and lambda_2 = -3) Tj ET',
-        ].join('\n'),
+      // Page 1 (Label: i) — Title & Quick-Start Guide
+      const p1 = pdfDoc.addPage([612, 792]);
+      addHeader(p1, 'CALCULUS & LINEAR ALGEBRA WORKBOOK', 'Printed Page i (Front Matter)  |  Split-Screen Study Edition');
+      p1.drawText('Welcome to ScholarSplit Ultra', { x: 54, y: 665, size: 13, font: fontBold, color: rgb(0.24, 0.22, 0.72) });
+      const introLines = [
+        'This 6-page sample workbook demonstrates native Roman numeral front matter (i, ii),',
+        'nested chapter bookmarks in the Contents tab, and side-by-side answer checking:',
+        '',
+        '  * Printed Page i    (PDF #1)  -- Cover & Quick-Start Guide',
+        '  * Printed Page ii   (PDF #2)  -- Table of Contents & Formula Sheet',
+        '  * Printed Page 1    (PDF #3)  -- Chapter 1: Derivatives & Chain Rule Exercises',
+        '  * Printed Page 2    (PDF #4)  -- Chapter 2: Definite Integrals & Eigenvalues',
+        '  * Printed Page 3    (PDF #5)  -- Appendix A: Chapter 1 Complete Solutions',
+        '  * Printed Page 4    (PDF #6)  -- Appendix B: Chapter 2 Complete Solutions',
+        '',
+        'Try typing "ii" or "1" into the page input box at the top of either pane, or press',
+        'Ctrl+F / Cmd+F and search for "eigenvalues" or "chain rule".',
       ];
-
-      // Construct minimal valid PDF 1.4 byte stream
-      const objects = [];
-      objects.push('1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj');
-      const pageRefs = pagesContent.map((_, i) => `${5 + i * 2} 0 R`).join(' ');
-      objects.push(`2 0 obj << /Type /Pages /Kids [${pageRefs}] /Count ${pagesContent.length} >> endobj`);
-      objects.push('3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj');
-      objects.push('4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj');
-
-      pagesContent.forEach((streamText, idx) => {
-        const pageObjNum = 5 + idx * 2;
-        const contentObjNum = 6 + idx * 2;
-        objects.push(
-          `${pageObjNum} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjNum} 0 R >> endobj`
-        );
-        objects.push(
-          `${contentObjNum} 0 obj << /Length ${streamText.length} >> stream\n${streamText}\nendstream endobj`
-        );
+      introLines.forEach((line, idx) => {
+        p1.drawText(line, { x: 54, y: 635 - idx * 20, size: 10.5, font: fontRegular, color: rgb(0.18, 0.22, 0.28) });
       });
 
-      let pdf = '%PDF-1.4\n';
-      const offsets = [0];
-      for (const obj of objects) {
-        offsets.push(pdf.length);
-        pdf += obj + '\n';
-      }
-      const xrefPos = pdf.length;
-      pdf += `xref\n0 ${objects.length + 1}\n`;
-      pdf += '0000000000 65535 f \n';
-      for (let i = 1; i <= objects.length; i++) {
-        pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
-      }
-      pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+      // Page 2 (Label: ii) — Table of Contents & Reference Formulas
+      const p2 = pdfDoc.addPage([612, 792]);
+      addHeader(p2, 'Table of Contents & Core Formulas', 'Printed Page ii (Front Matter)');
+      const tocLines = [
+        'Chapter 1: Derivatives & Chain Rule Exercises ............................. Page 1',
+        'Chapter 2: Definite Integrals & Linear Algebra ............................ Page 2',
+        'Appendix A: Chapter 1 Answer Key .......................................... Page 3',
+        'Appendix B: Chapter 2 Answer Key .......................................... Page 4',
+      ];
+      tocLines.forEach((line, idx) => {
+        p2.drawText(line, { x: 54, y: 665 - idx * 22, size: 11, font: fontBold, color: rgb(0.15, 0.18, 0.25) });
+      });
+      p2.drawText('Key Differentiation & Matrix Identities:', { x: 54, y: 545, size: 12, font: fontBold, color: rgb(0.24, 0.22, 0.72) });
+      const formulas = [
+        '1. Chain Rule:       d/dx [ f(g(x)) ] = f\'(g(x)) * g\'(x)',
+        '2. Product Rule:     d/dx [ u(x) * v(x) ] = u\'(x)v(x) + u(x)v\'(x)',
+        '3. Determinant 2x2:  det([[a, b], [c, d]]) = ad - bc',
+        '4. Eigenvalues:      det(A - lambda * I) = 0',
+      ];
+      formulas.forEach((f, idx) => {
+        p2.drawText(f, { x: 64, y: 518 - idx * 22, size: 10.5, font: fontRegular, color: rgb(0.2, 0.24, 0.3) });
+      });
 
-      return new Blob([pdf], { type: 'application/pdf' });
+      // Page 3 (Label: 1) — Chapter 1 Exercises
+      const p3 = pdfDoc.addPage([612, 792]);
+      addHeader(p3, 'Chapter 1: Derivatives & Chain Rule Exercises', 'Printed Book Page 1  |  Compare with Appendix A (Book Page 3) on Right Pane');
+      const ch1 = [
+        '1.1  Differentiate  f(x) = 4x^3 - 7x^2 + 5x - 9.',
+        '1.2  Apply the product rule to  g(x) = (2x + 1) * sin(x).',
+        '1.3  Use the chain rule to find dy/dx when  y = (3x^2 + 4)^5.',
+        '1.4  Find the tangent slope of  h(x) = e^(2x)  at  x = 0.',
+        '1.5  Evaluate the trigonometric limit:  lim (x -> 0) [ sin(5x) / x ].',
+      ];
+      ch1.forEach((q, idx) => {
+        const y = 655 - idx * 78;
+        p3.drawText(q, { x: 54, y, size: 11.5, font: fontBold, color: rgb(0.1, 0.13, 0.2) });
+        p3.drawText('Your Work: ____________________________________________________________', {
+          x: 72, y: y - 24, size: 10, font: fontRegular, color: rgb(0.45, 0.5, 0.58),
+        });
+      });
+
+      // Page 4 (Label: 2) — Chapter 2 Exercises
+      const p4 = pdfDoc.addPage([612, 792]);
+      addHeader(p4, 'Chapter 2: Definite Integrals & Linear Algebra', 'Printed Book Page 2  |  Compare with Appendix B (Book Page 4) on Right Pane');
+      const ch2 = [
+        '2.1  Evaluate the definite integral from 0 to 3 of  (2x + 4) dx.',
+        '2.2  Find the general antiderivative of  6x^2 - cos(x).',
+        '2.3  Compute the determinant of matrix  A = [[4, 3], [2, 5]].',
+        '2.4  Solve the linear system:  2x + y = 10  and  x - y = 2.',
+        '2.5  Find the eigenvalues of the diagonal matrix  D = [[7, 0], [0, -3]].',
+      ];
+      ch2.forEach((q, idx) => {
+        const y = 655 - idx * 78;
+        p4.drawText(q, { x: 54, y, size: 11.5, font: fontBold, color: rgb(0.1, 0.13, 0.2) });
+        p4.drawText('Your Work: ____________________________________________________________', {
+          x: 72, y: y - 24, size: 10, font: fontRegular, color: rgb(0.45, 0.5, 0.58),
+        });
+      });
+
+      // Page 5 (Label: 3) — Appendix A: Chapter 1 Answer Key
+      const p5 = pdfDoc.addPage([612, 792]);
+      addHeader(p5, 'Appendix A: Chapter 1 Answer Key', 'Printed Book Page 3  |  Worked Solutions for Derivatives & Chain Rule');
+      const ans1 = [
+        '1.1   f\'(x) = 12x^2 - 14x + 5',
+        '1.2   g\'(x) = 2*sin(x) + (2x + 1)*cos(x)',
+        '1.3   dy/dx = 5*(3x^2 + 4)^4 * (6x) = 30x * (3x^2 + 4)^4  (via chain rule)',
+        '1.4   h\'(x) = 2e^(2x)  =>  h\'(0) = 2',
+        '1.5   lim (x -> 0) [ 5 * sin(5x) / (5x) ] = 5 * 1 = 5',
+      ];
+      ans1.forEach((a, idx) => {
+        p5.drawText(a, { x: 64, y: 655 - idx * 44, size: 11.5, font: fontBold, color: rgb(0.06, 0.35, 0.24) });
+      });
+
+      // Page 6 (Label: 4) — Appendix B: Chapter 2 Answer Key
+      const p6 = pdfDoc.addPage([612, 792]);
+      addHeader(p6, 'Appendix B: Chapter 2 Answer Key', 'Printed Book Page 4  |  Worked Solutions for Integrals & Linear Algebra');
+      const ans2 = [
+        '2.1   [x^2 + 4x] evaluated from 0 to 3 = (9 + 12) - 0 = 21',
+        '2.2   2x^3 - sin(x) + C',
+        '2.3   det(A) = (4)(5) - (3)(2) = 20 - 6 = 14',
+        '2.4   Adding equations gives 3x = 12 => x = 4, y = 2',
+        '2.5   Eigenvalues of diagonal matrix D are lambda_1 = 7 and lambda_2 = -3',
+      ];
+      ans2.forEach((a, idx) => {
+        p6.drawText(a, { x: 64, y: 655 - idx * 44, size: 11.5, font: fontBold, color: rgb(0.06, 0.35, 0.24) });
+      });
+
+      // Embed Native PDF PageLabels (pages 0..1 -> Roman lowercase 'r', pages 2..5 -> Decimal 'D')
+      const pageLabelsDict = pdfDoc.context.obj({
+        Nums: [
+          PDFNumber.of(0), pdfDoc.context.obj({ S: PDFName.of('r') }),
+          PDFNumber.of(2), pdfDoc.context.obj({ S: PDFName.of('D') }),
+        ],
+      });
+      pdfDoc.catalog.set(PDFName.of('PageLabels'), pageLabelsDict);
+
+      // Embed Native PDF Outline (Table of Contents Tree)
+      const pages = pdfDoc.getPages();
+      const makeDest = (pageObj) => {
+        const arr = PDFArray.withContext(pdfDoc.context);
+        arr.push(pageObj.ref);
+        arr.push(PDFName.of('XYZ'));
+        arr.push(PDFNumber.of(0));
+        arr.push(PDFNumber.of(792));
+        arr.push(PDFNumber.of(0));
+        return arr;
+      };
+
+      const outlineRootRef = pdfDoc.context.nextRef();
+      const itemRefs = [
+        pdfDoc.context.nextRef(),
+        pdfDoc.context.nextRef(),
+        pdfDoc.context.nextRef(),
+        pdfDoc.context.nextRef(),
+        pdfDoc.context.nextRef(),
+      ];
+
+      const itemsData = [
+        { title: 'Front Matter & Formula Sheet', page: pages[1] },
+        { title: 'Chapter 1: Derivatives & Chain Rule', page: pages[2] },
+        { title: 'Chapter 2: Integrals & Linear Algebra', page: pages[3] },
+        { title: 'Appendix A: Chapter 1 Answer Key', page: pages[4] },
+        { title: 'Appendix B: Chapter 2 Answer Key', page: pages[5] },
+      ];
+
+      itemsData.forEach((it, idx) => {
+        const dict = pdfDoc.context.obj({
+          Title: PDFString.of(it.title),
+          Parent: outlineRootRef,
+          Dest: makeDest(it.page),
+        });
+        if (idx > 0) dict.set(PDFName.of('Prev'), itemRefs[idx - 1]);
+        if (idx < itemsData.length - 1) dict.set(PDFName.of('Next'), itemRefs[idx + 1]);
+        pdfDoc.context.assign(itemRefs[idx], dict);
+      });
+
+      const outlineRootDict = pdfDoc.context.obj({
+        Type: PDFName.of('Outlines'),
+        First: itemRefs[0],
+        Last: itemRefs[itemRefs.length - 1],
+        Count: PDFNumber.of(itemsData.length),
+      });
+      pdfDoc.context.assign(outlineRootRef, outlineRootDict);
+      pdfDoc.catalog.set(PDFName.of('Outlines'), outlineRootRef);
+
+      const bytes = await pdfDoc.save();
+      return new Blob([bytes], { type: 'application/pdf' });
     }
 
-    // ==================== 1. ZERO-LATENCY STREAMING PDF LOADER ====================
+    // ==================== PAGE LABEL HELPERS ====================
+    function getPrintedLabel(pdfPageNum) {
+      if (state.pageLabels && state.pageLabels[pdfPageNum - 1]) {
+        return state.pageLabels[pdfPageNum - 1];
+      }
+      const offsetPage = pdfPageNum - state.studyData.pageOffset + 1;
+      return offsetPage >= 1 ? String(offsetPage) : `i-${pdfPageNum}`;
+    }
+
+    function resolveUserPageInput(rawInput) {
+      const cleaned = String(rawInput).trim();
+      if (!cleaned) return null;
+
+      // Explicit "#168" forces raw PDF page index
+      if (cleaned.startsWith('#')) {
+        const num = parseInt(cleaned.slice(1), 10);
+        return !isNaN(num) ? Math.max(1, Math.min(state.totalPages, num)) : null;
+      }
+
+      // 1. Check native embedded page labels first (supports 'ii', 'xiv', 'A-12', '142', etc.)
+      if (state.labelToPageMap.size > 0) {
+        const matched = state.labelToPageMap.get(cleaned.toLowerCase());
+        if (matched) return matched;
+      }
+
+      // 2. Fallback to manual offset math if numeric
+      const num = parseInt(cleaned, 10);
+      if (!isNaN(num)) {
+        if (!state.pageLabels) {
+          return Math.max(1, Math.min(state.totalPages, num + state.studyData.pageOffset - 1));
+        }
+        return Math.max(1, Math.min(state.totalPages, num));
+      }
+      return null;
+    }
+
+    // ==================== 1. STRICT ON-DEMAND STREAMING PDF LOADER ====================
     async function loadPdfBlob(fileOrBlob, fileName, isSample = false) {
       const t0 = performance.now();
       try {
-        // Cancel any running background indexer from previous document
+        // Terminate previous search worker / session
         state.search.indexerSessionId++;
         state.search.indexerRunning = false;
+        if (state.search.worker) {
+          state.search.worker.terminate();
+          state.search.worker = null;
+        }
 
-        // Clean up previous Blob URL and virtualized DOM slots
+        // Clear GPU ImageBitmap cache and virtualized DOM slots
+        clearBitmapCache();
         if (state.activeBlobUrl) {
           URL.revokeObjectURL(state.activeBlobUrl);
         }
@@ -932,12 +1191,12 @@
         const blobUrl = URL.createObjectURL(fileOrBlob);
         state.activeBlobUrl = blobUrl;
 
-        // Streaming range-request load: PDF.js reads only the cross-reference table & Page 1
+        // Strict On-Demand 64 KB Byte-Range Streaming
         const loadingTask = pdfjsLib.getDocument({
           url: blobUrl,
+          rangeChunkSize: 65536,
           disableAutoFetch: true,
           disableStream: false,
-          rangeChunkSize: 65536,
         });
 
         const pdfDoc = await loadingTask.promise;
@@ -948,7 +1207,7 @@
         const lastMod = fileOrBlob.lastModified || 0;
         state.fileKey = `${fileName}_${fileOrBlob.size}_${lastMod}`;
 
-        // Measure ONLY Page 1 dimensions upfront (0ms for pages 2..N)
+        // Measure ONLY Page 1 upfront
         const firstPage = await pdfDoc.getPage(1);
         const firstVp = firstPage.getViewport({ scale: 1.0 });
         const defaultW = firstVp.width || 612;
@@ -962,7 +1221,7 @@
         state.baseHeights.fill(defaultH);
         state.pageMeasured[1] = 1;
 
-        // Load saved study annotations/bookmarks from IndexedDB
+        // Load saved study data from IndexedDB
         const savedStudy = await idbGet('studyData', state.fileKey);
         if (savedStudy) {
           state.studyData = {
@@ -978,15 +1237,16 @@
           };
         } else if (isSample) {
           state.studyData = {
-            pageOffset: 2,
-            lastLeftPage: 2,
-            lastRightPage: 4,
+            pageOffset: 3,
+            lastLeftPage: 3,
+            lastRightPage: 5,
             leftZoom: null,
             rightZoom: null,
             bookmarks: [
-              { id: 'bm-1', label: 'Ch. 1 Derivatives Exercises', page: 2 },
-              { id: 'bm-2', label: 'Ch. 2 Integrals & Matrices', page: 3 },
-              { id: 'bm-3', label: 'Appendix A: Answer Key', page: 4 },
+              { id: 'bm-1', label: 'Ch. 1 Derivatives Exercises', page: 3 },
+              { id: 'bm-2', label: 'Ch. 2 Integrals & Matrices', page: 4 },
+              { id: 'bm-3', label: 'Appendix A: Ch. 1 Answer Key', page: 5 },
+              { id: 'bm-4', label: 'Appendix B: Ch. 2 Answer Key', page: 6 },
             ],
             highlights: [],
             stamps: [],
@@ -1006,14 +1266,29 @@
           };
         }
 
-        // Update UI Header
+        // Extract Native Page Labels & Built-In Chapter Outline asynchronously
+        await Promise.all([
+          extractNativePageLabels(pdfDoc),
+          extractNativeOutline(pdfDoc),
+        ]);
+
+        // Update Header UI
         document.getElementById('empty-state').classList.add('hidden');
         document.getElementById('doc-title-display').textContent = fileName;
         document.getElementById('page-offset-input').value = state.studyData.pageOffset;
         document.getElementById('left-total-pages').textContent = state.totalPages;
         document.getElementById('right-total-pages').textContent = state.totalPages;
 
-        // Calculate clean initial Fit-Width zoom
+        // Hide manual offset control if native PDF page labels exist (still accessible if needed)
+        const offsetWrap = document.getElementById('page-offset-wrapper');
+        if (state.pageLabels && state.pageLabels.length > 0) {
+          offsetWrap.classList.add('opacity-50');
+          offsetWrap.title = 'Native PDF Page Labels detected automatically';
+        } else {
+          offsetWrap.classList.remove('opacity-50');
+        }
+
+        // Calculate Fit-Width Zoom
         const leftViewportW = Math.max(320, document.getElementById('left-scroll-container').clientWidth - 40);
         const fitZoom = Math.max(0.5, Math.min(1.6, +(leftViewportW / defaultW).toFixed(2)));
 
@@ -1029,24 +1304,144 @@
         updateSidebarUI();
 
         const loadMs = Math.round(performance.now() - t0);
-        showToast(`Opened ${state.totalPages} pages in ${loadMs}ms`, 'success');
+        showToast(`Streamed ${state.totalPages} pages in ${loadMs}ms`, 'success');
 
-        // Store file Blob in IndexedDB asynchronously in background (for session restore)
+        // Persist recent file blob asynchronously
         if (!isSample) {
           setTimeout(() => {
             idbPut('lastFile', 'recent', { fileName, blob: fileOrBlob });
-          }, 600);
+          }, 800);
         }
 
-        // Start or restore non-blocking full-text search index
-        initFullTextSearchIndex();
+        // Start off-main-thread Web Worker full-text search index
+        initFullTextSearchIndex(blobUrl);
       } catch (err) {
         console.error('PDF load failed:', err);
         showToast('Failed to load PDF file.', 'warn');
       }
     }
 
-    // ==================== 2. TRUE DOM VIRTUALIZATION & CANVAS RECYCLING ====================
+    // ==================== NATIVE PAGE LABELS & CHAPTER OUTLINE ====================
+    async function extractNativePageLabels(pdfDoc) {
+      state.pageLabels = null;
+      state.labelToPageMap.clear();
+      try {
+        const labels = await pdfDoc.getPageLabels();
+        if (Array.isArray(labels) && labels.length > 0) {
+          state.pageLabels = labels;
+          labels.forEach((lbl, idx) => {
+            if (lbl && !state.labelToPageMap.has(lbl.toLowerCase())) {
+              state.labelToPageMap.set(lbl.toLowerCase(), idx + 1);
+            }
+          });
+        }
+      } catch {
+        state.pageLabels = null;
+      }
+    }
+
+    async function extractNativeOutline(pdfDoc) {
+      state.outlineItems = [];
+      try {
+        const rawOutline = await pdfDoc.getOutline();
+        if (!rawOutline || rawOutline.length === 0) {
+          renderOutlineUI();
+          return;
+        }
+
+        const flat = [];
+        const walk = async (nodes, depth) => {
+          for (const node of nodes) {
+            let pageNum = null;
+            try {
+              let dest = node.dest;
+              if (typeof dest === 'string') {
+                dest = await pdfDoc.getDestination(dest);
+              }
+              if (Array.isArray(dest) && dest[0]) {
+                const pageIndex = await pdfDoc.getPageIndex(dest[0]);
+                pageNum = pageIndex + 1;
+              }
+            } catch {}
+
+            flat.push({
+              title: node.title || 'Untitled Section',
+              depth,
+              page: pageNum,
+            });
+
+            if (node.items && node.items.length > 0 && depth < 4) {
+              await walk(node.items, depth + 1);
+            }
+          }
+        };
+
+        await walk(rawOutline, 0);
+        state.outlineItems = flat;
+      } catch {
+        state.outlineItems = [];
+      }
+      renderOutlineUI();
+    }
+
+    function renderOutlineUI() {
+      const container = document.getElementById('outline-list');
+      const filterTerm = (document.getElementById('outline-filter-input')?.value || '').trim().toLowerCase();
+
+      if (!state.pdfDoc) {
+        container.innerHTML = `<div class="text-center py-10 px-3 text-slate-400 text-xs">Open a textbook PDF to inspect its chapter &amp; section outline.</div>`;
+        return;
+      }
+
+      if (state.outlineItems.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-10 px-4 text-slate-400 text-xs space-y-1.5">
+            <p class="font-medium text-slate-600">No embedded chapter outline</p>
+            <p>This PDF does not contain internal bookmarks. Use the <strong>Pinned</strong> tab to save your own chapters &amp; answer keys.</p>
+          </div>`;
+        return;
+      }
+
+      const filtered = filterTerm
+        ? state.outlineItems.filter((it) => it.title.toLowerCase().includes(filterTerm))
+        : state.outlineItems;
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="text-center py-8 text-xs text-slate-400">No matching chapters found.</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered
+        .map((item) => {
+          const indentPx = item.depth * 12;
+          const label = item.page ? getPrintedLabel(item.page) : '—';
+          const isTopChapter = item.depth === 0;
+          return `
+            <div style="padding-left: ${8 + indentPx}px"
+              class="group flex items-center justify-between gap-1.5 py-1.5 pr-2 rounded-lg hover:bg-slate-100 transition">
+              <button ${item.page ? `onclick="jumpPaneToPage('left', ${item.page})"` : 'disabled'}
+                class="text-left flex-1 min-w-0 text-xs leading-snug truncate ${
+                  isTopChapter ? 'font-semibold text-slate-800' : 'text-slate-600'
+                } hover:text-indigo-600">
+                ${escapeHtml(item.title)}
+              </button>
+              ${
+                item.page
+                  ? `<div class="flex items-center gap-1 shrink-0">
+                      <span class="text-[10px] font-mono tabular-nums text-slate-400 mr-0.5">${escapeHtml(label)}</span>
+                      <button onclick="jumpPaneToPage('left', ${item.page})" title="Open in Left Pane"
+                        class="opacity-0 group-hover:opacity-100 w-5 h-5 rounded bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-[10px] font-bold transition">L</button>
+                      <button onclick="jumpPaneToPage('right', ${item.page})" title="Open in Right Pane"
+                        class="opacity-0 group-hover:opacity-100 w-5 h-5 rounded bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-bold transition">R</button>
+                    </div>`
+                  : ''
+              }
+            </div>`;
+        })
+        .join('');
+    }
+
+    // ==================== 2. DOM VIRTUALIZATION, 0.4x DRAFT-FIRST & BITMAP CACHE ====================
     function recomputePaneLayout(paneId) {
       const pane = state.panes[paneId];
       const spacer = document.getElementById(`${paneId}-virtual-spacer`);
@@ -1089,7 +1484,6 @@
       pane.mountedSlots.clear();
     }
 
-    // Binary search for page intersecting vertical scroll position `y`
     function findPageAtScrollY(paneId, y) {
       const cumTops = state.panes[paneId].cumulativeTops;
       if (!cumTops) return 1;
@@ -1103,7 +1497,7 @@
       return low;
     }
 
-    function updateVirtualizedPane(paneId, forceHiDpi = false) {
+    function updateVirtualizedPane(paneId, settled = false) {
       if (!state.pdfDoc) return;
       const pane = state.panes[paneId];
       const container = document.getElementById(`${paneId}-scroll-container`);
@@ -1113,20 +1507,18 @@
       const viewH = container.clientHeight;
       const midY = scrollTop + viewH * 0.35;
 
-      // Update current active page indicator
       const activePage = findPageAtScrollY(paneId, midY);
       if (activePage !== pane.currentPage) {
         pane.currentPage = activePage;
         syncPanePageIndicators(paneId);
       }
 
-      // Compute visible page range + overscan buffer
       const firstVisible = findPageAtScrollY(paneId, Math.max(0, scrollTop));
       const lastVisible = findPageAtScrollY(paneId, scrollTop + viewH);
       const startPage = Math.max(1, firstVisible - OVERSCAN);
       const endPage = Math.min(state.totalPages, lastVisible + OVERSCAN);
 
-      // 1. Unmount off-screen pages & zero-out GPU canvas memory immediately
+      // 1. Unmount off-screen pages, cancel in-flight renderTasks, and free GPU canvas memory
       for (const [pageNum, slot] of pane.mountedSlots.entries()) {
         if (pageNum < startPage || pageNum > endPage) {
           if (slot.renderTask) {
@@ -1142,8 +1534,6 @@
       }
 
       // 2. Mount & render visible + overscan pages
-      const targetDpr = (!pane.isScrolling || forceHiDpi) ? Math.min(window.devicePixelRatio || 1, 2) : 1.0;
-
       for (let pageNum = startPage; pageNum <= endPage; pageNum++) {
         let slot = pane.mountedSlots.get(pageNum);
         const topPx = pane.cumulativeTops[pageNum];
@@ -1182,47 +1572,94 @@
             textLayer,
             searchLayer,
             annoLayer,
+            draftBadge: null,
             renderTask: null,
+            renderTier: 'none', // 'none' | 'draft' | 'sharp'
             renderedZoom: 0,
-            renderedDpr: 0,
+            textLayerMounted: false,
           };
           pane.mountedSlots.set(pageNum, slot);
 
-          // Render annotations & search boxes immediately even before canvas finishes
           renderAnnotationsOnSlot(slot, pageNum);
           renderSearchBoxesOnSlot(slot, pageNum);
         } else {
-          // Keep position & dimensions synchronized
           slot.el.style.top = `${topPx}px`;
           slot.el.style.width = `${wPx}px`;
           slot.el.style.height = `${hPx}px`;
         }
 
-        // Render or upgrade resolution if zoom changed or progressive HiDPI pass is due
-        if (slot.renderedZoom !== pane.zoom || slot.renderedDpr < targetDpr) {
-          renderSlotCanvasAndText(paneId, pageNum, slot, pane.zoom, targetDpr);
+        // Check LRU ImageBitmap Cache first (<1ms instant blit!)
+        const cachedEntry = getCachedBitmap(pageNum, pane.zoom);
+        if (cachedEntry && (slot.renderTier !== 'sharp' || slot.renderedZoom !== pane.zoom)) {
+          if (slot.renderTask) {
+            try { slot.renderTask.cancel(); } catch {}
+            slot.renderTask = null;
+          }
+          slot.canvas.width = cachedEntry.width;
+          slot.canvas.height = cachedEntry.height;
+          const ctx = slot.canvas.getContext('2d', { alpha: false });
+          ctx.drawImage(cachedEntry.bitmap, 0, 0);
+          slot.renderTier = 'sharp';
+          slot.renderedZoom = pane.zoom;
+          removeDraftBadge(slot);
+        } else if (slot.renderedZoom !== pane.zoom || slot.renderTier === 'none') {
+          // Unconditional 0.4x Draft-First Pass so page paints in single-digit milliseconds
+          renderSlotPass(paneId, pageNum, slot, pane.zoom, 'draft');
         }
+
+        // If settled (scrolling stopped or post-jump timer fired), upgrade draft -> crisp HiDPI & mount TextLayer
+        if (settled) {
+          if (slot.renderTier !== 'sharp' || slot.renderedZoom !== pane.zoom) {
+            renderSlotPass(paneId, pageNum, slot, pane.zoom, 'sharp');
+          }
+          if (!slot.textLayerMounted) {
+            mountSlotTextLayer(paneId, pageNum, slot, pane.zoom);
+          }
+        }
+      }
+
+      // Schedule idle pre-rendering of neighbor pages when settled
+      if (settled) {
+        scheduleIdleNeighborPrerender();
       }
     }
 
-    async function renderSlotCanvasAndText(paneId, pageNum, slot, zoom, dpr) {
-      // Cancel any in-flight stale render on this slot
+    function showDraftBadge(slot) {
+      if (!slot.draftBadge) {
+        const b = document.createElement('div');
+        b.className = 'draft-badge';
+        b.textContent = '0.4x preview';
+        slot.el.appendChild(b);
+        slot.draftBadge = b;
+      }
+    }
+
+    function removeDraftBadge(slot) {
+      if (slot.draftBadge) {
+        slot.draftBadge.remove();
+        slot.draftBadge = null;
+      }
+    }
+
+    async function renderSlotPass(paneId, pageNum, slot, zoom, tier) {
+      // Cancel any in-flight render task before starting a superseding pass
       if (slot.renderTask) {
         try { slot.renderTask.cancel(); } catch {}
         slot.renderTask = null;
       }
 
-      const isZoomChanged = slot.renderedZoom !== zoom;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const effectiveScale = tier === 'draft' ? DRAFT_SCALE : zoom * dpr;
+
+      slot.renderTier = tier;
       slot.renderedZoom = zoom;
-      slot.renderedDpr = dpr;
+      if (tier === 'draft') showDraftBadge(slot);
 
       try {
         const page = await state.pdfDoc.getPage(pageNum);
-
-        // If slot was unmounted while awaiting getPage, abort cleanly
         if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
 
-        // Lazy Page Sizing: if this page has different dimensions from Page 1, update layout lazily
+        // Lazy page sizing
         const baseVp = page.getViewport({ scale: 1.0 });
         if (!state.pageMeasured[pageNum]) {
           state.pageMeasured[pageNum] = 1;
@@ -1233,41 +1670,107 @@
           }
         }
 
-        const viewport = page.getViewport({ scale: zoom });
+        const viewport = page.getViewport({ scale: effectiveScale });
         const canvas = slot.canvas;
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
 
         const ctx = canvas.getContext('2d', { alpha: false });
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.save();
-        ctx.scale(dpr, dpr);
 
         const renderTask = page.render({ canvasContext: ctx, viewport });
         slot.renderTask = renderTask;
         await renderTask.promise;
-        ctx.restore();
         slot.renderTask = null;
 
-        // Render selectable PDF.js text layer on zoom change or initial mount
-        if (isZoomChanged && state.panes[paneId].mountedSlots.has(pageNum)) {
-          slot.textLayer.innerHTML = '';
-          slot.textLayer.style.setProperty('--scale-factor', zoom);
-          const textContent = await page.getTextContent();
-          if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
-          await pdfjsLib.renderTextLayer({
-            textContentSource: textContent,
-            container: slot.textLayer,
-            viewport,
-            textDivs: [],
-          }).promise;
+        if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
+
+        if (tier === 'sharp') {
+          removeDraftBadge(slot);
+          // Store sharp render into LRU ImageBitmap GPU Cache for <1ms page flips
+          if (typeof createImageBitmap === 'function') {
+            try {
+              const bmp = await createImageBitmap(canvas);
+              putCachedBitmap(pageNum, zoom, bmp);
+            } catch {}
+          }
         }
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException') {
           console.warn(`Render error p.${pageNum}:`, err);
         }
       }
+    }
+
+    // On-Demand Text Layer Mounting (only when stationary)
+    async function mountSlotTextLayer(paneId, pageNum, slot, zoom) {
+      if (slot.textLayerMounted) return;
+      slot.textLayerMounted = true;
+      try {
+        const page = await state.pdfDoc.getPage(pageNum);
+        if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
+        const viewport = page.getViewport({ scale: zoom });
+        slot.textLayer.innerHTML = '';
+        slot.textLayer.style.setProperty('--scale-factor', zoom);
+        const textContent = await page.getTextContent();
+        if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
+        await pdfjsLib.renderTextLayer({
+          textContentSource: textContent,
+          container: slot.textLayer,
+          viewport,
+          textDivs: [],
+        }).promise;
+      } catch {}
+    }
+
+    // Idle Neighbor Pre-Rendering (warms currentPage + 1 and currentPage - 1 in ImageBitmap cache)
+    let idlePrerenderScheduled = false;
+    function scheduleIdleNeighborPrerender() {
+      if (idlePrerenderScheduled || !state.pdfDoc) return;
+      idlePrerenderScheduled = true;
+
+      const schedule = window.requestIdleCallback
+        ? (cb) => window.requestIdleCallback(cb, { timeout: 500 })
+        : (cb) => setTimeout(cb, 220);
+
+      schedule(async () => {
+        idlePrerenderScheduled = false;
+        if (!state.pdfDoc) return;
+
+        const candidates = [];
+        ['left', 'right'].forEach((paneId) => {
+          if (paneId === 'right' && state.viewMode === 'single') return;
+          const pane = state.panes[paneId];
+          if (pane.isScrolling) return;
+          const p = pane.currentPage;
+          if (p + 1 <= state.totalPages) candidates.push({ pageNum: p + 1, zoom: pane.zoom });
+          if (p - 1 >= 1) candidates.push({ pageNum: p - 1, zoom: pane.zoom });
+        });
+
+        for (const item of candidates) {
+          if (getCachedBitmap(item.pageNum, item.zoom)) continue;
+          try {
+            const page = await state.pdfDoc.getPage(item.pageNum);
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const viewport = page.getViewport({ scale: item.zoom * dpr });
+            const offscreen = document.createElement('canvas');
+            offscreen.width = Math.max(1, Math.floor(viewport.width));
+            offscreen.height = Math.max(1, Math.floor(viewport.height));
+            const ctx = offscreen.getContext('2d', { alpha: false });
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, offscreen.width, offscreen.height);
+            await page.render({ canvasContext: ctx, viewport }).promise;
+            if (typeof createImageBitmap === 'function') {
+              const bmp = await createImageBitmap(offscreen);
+              putCachedBitmap(item.pageNum, item.zoom, bmp);
+            }
+            offscreen.width = 0;
+            offscreen.height = 0;
+          } catch {}
+          break; // Render one neighbor per idle slice to keep UI 100% responsive
+        }
+      });
     }
 
     function handlePaneScroll(paneId) {
@@ -1277,9 +1780,9 @@
       clearTimeout(pane.scrollIdleTimer);
       pane.scrollIdleTimer = setTimeout(() => {
         pane.isScrolling = false;
-        // Upgrade visible pages to crisp Retina/HiDPI 140ms after scrolling stops
+        // Upgrade 0.4x drafts to crisp HiDPI & mount selectable text layers 130ms after scroll settles
         updateVirtualizedPane(paneId, true);
-      }, 140);
+      }, 130);
 
       if (!pane.rafPending) {
         pane.rafPending = true;
@@ -1293,19 +1796,13 @@
     function syncPanePageIndicators(paneId) {
       const pageNum = state.panes[paneId].currentPage;
       const inputEl = document.getElementById(`${paneId}-page-input`);
-      if (document.activeElement !== inputEl) {
-        inputEl.value = pageNum;
-      }
-
-      const bookPage = pageNum - state.studyData.pageOffset + 1;
       const badgeEl = document.getElementById(`${paneId}-book-page-badge`);
-      if (bookPage >= 1) {
-        badgeEl.textContent = `Book p.${bookPage}`;
-        badgeEl.classList.remove('opacity-50');
-      } else {
-        badgeEl.textContent = 'Front matter';
-        badgeEl.classList.add('opacity-50');
+
+      const printedLabel = getPrintedLabel(pageNum);
+      if (document.activeElement !== inputEl) {
+        inputEl.value = printedLabel;
       }
+      badgeEl.textContent = `PDF #${pageNum}`;
       scheduleSaveStudyData();
     }
 
@@ -1319,24 +1816,98 @@
       const container = document.getElementById(`${paneId}-scroll-container`);
       const targetTop = Math.max(0, pane.cumulativeTops[clamped] - PAGE_GAP);
       container.scrollTo({ top: targetTop, behavior });
-      updateVirtualizedPane(paneId, true);
+
+      // Paint 0.4x draft immediately, then schedule sharp HiDPI upgrade 130ms later
+      updateVirtualizedPane(paneId, false);
+      clearTimeout(pane.scrollIdleTimer);
+      pane.scrollIdleTimer = setTimeout(() => {
+        pane.isScrolling = false;
+        updateVirtualizedPane(paneId, true);
+      }, 130);
     }
 
-    function setPaneZoom(paneId, newZoom) {
+    function setPaneZoom(paneId, newZoom, propagateSync = true) {
       if (!state.pdfDoc) return;
-      const pane = state.panes[paneId];
-      const anchorPage = pane.currentPage;
-      pane.zoom = Math.max(0.4, Math.min(2.6, +newZoom.toFixed(2)));
-      recomputePaneLayout(paneId);
+      const clampedZoom = Math.max(0.4, Math.min(2.6, +newZoom.toFixed(2)));
+      const applyZoom = (id) => {
+        const pane = state.panes[id];
+        const anchorPage = pane.currentPage;
+        pane.zoom = clampedZoom;
+        // Reset mounted text layers so they re-scale cleanly when settled
+        for (const [, slot] of pane.mountedSlots.entries()) {
+          slot.textLayerMounted = false;
+          slot.textLayer.innerHTML = '';
+        }
+        recomputePaneLayout(id);
+        const container = document.getElementById(`${id}-scroll-container`);
+        container.scrollTop = Math.max(0, pane.cumulativeTops[anchorPage] - PAGE_GAP);
+        updateVirtualizedPane(id, false);
+        clearTimeout(pane.scrollIdleTimer);
+        pane.scrollIdleTimer = setTimeout(() => updateVirtualizedPane(id, true), 130);
+      };
 
-      const container = document.getElementById(`${paneId}-scroll-container`);
-      container.scrollTop = Math.max(0, pane.cumulativeTops[anchorPage] - PAGE_GAP);
-      updateVirtualizedPane(paneId, true);
+      applyZoom(paneId);
+      if (propagateSync && state.syncZoom) {
+        const other = paneId === 'left' ? 'right' : 'left';
+        applyZoom(other);
+      }
       scheduleSaveStudyData();
     }
 
-    // ==================== 3. NON-BLOCKING INCREMENTAL INDEXER & CTRL+F SEARCH ====================
-    async function initFullTextSearchIndex() {
+    // ==================== 3. OFF-THREAD WEB WORKER FULL-TEXT SEARCH ====================
+    function createSearchIndexerWorker() {
+      const workerCode = `
+        importScripts('${PDFJS_CDN_BASE}/pdf.min.js');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = '${PDFJS_CDN_BASE}/pdf.worker.min.js';
+
+        let pdfDoc = null;
+        let cancelled = false;
+
+        self.onmessage = async (e) => {
+          const msg = e.data;
+          if (msg.type === 'cancel') {
+            cancelled = true;
+            return;
+          }
+          if (msg.type === 'start') {
+            cancelled = false;
+            try {
+              const loadingTask = pdfjsLib.getDocument({
+                url: msg.blobUrl,
+                rangeChunkSize: 65536,
+                disableAutoFetch: true,
+              });
+              pdfDoc = await loadingTask.promise;
+              const total = pdfDoc.numPages;
+
+              for (let p = 1; p <= total; p++) {
+                if (cancelled) return;
+                try {
+                  const page = await pdfDoc.getPage(p);
+                  const tc = await page.getTextContent();
+                  const text = tc.items.map((it) => it.str).join(' ');
+                  self.postMessage({ type: 'page', page: p, text, total });
+                } catch {
+                  self.postMessage({ type: 'page', page: p, text: '', total });
+                }
+              }
+              if (!cancelled) {
+                self.postMessage({ type: 'done', total });
+              }
+            } catch (err) {
+              self.postMessage({ type: 'error', message: String(err) });
+            }
+          }
+        };
+      `;
+      const workerBlob = new Blob([workerCode], { type: 'application/javascript' });
+      const workerUrl = URL.createObjectURL(workerBlob);
+      const worker = new Worker(workerUrl);
+      URL.revokeObjectURL(workerUrl);
+      return worker;
+    }
+
+    async function initFullTextSearchIndex(blobUrl) {
       const sessionId = ++state.search.indexerSessionId;
       state.search.pageTexts = new Array(state.totalPages + 1).fill('');
       state.search.indexedFlags = new Uint8Array(state.totalPages + 1);
@@ -1356,102 +1927,99 @@
         return;
       }
 
-      // Otherwise run idle-scheduled incremental background indexer (8 pages per tick)
       state.search.indexerRunning = true;
       updateIndexStatusPill(false);
 
-      const scheduleIdle = window.requestIdleCallback
-        ? (cb) => window.requestIdleCallback(cb, { timeout: 120 })
-        : (cb) => setTimeout(() => cb({ timeRemaining: () => 12 }), 16);
+      // Attempt dedicated off-thread Web Worker first
+      try {
+        const worker = createSearchIndexerWorker();
+        state.search.worker = worker;
 
-      let cursor = 1;
-      const SLICE_SIZE = 8;
-
-      const processNextSlice = () => {
-        if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
-
-        scheduleIdle(async () => {
-          if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
-
-          // Prioritize pages near active pane's current scroll position if user is searching
-          const priorityCenter = state.panes.left.currentPage || 1;
-          const batch = [];
-
-          if (state.search.query) {
-            for (let offset = 0; offset < state.totalPages && batch.length < SLICE_SIZE; offset++) {
-              const candidates = offset === 0 ? [priorityCenter] : [priorityCenter + offset, priorityCenter - offset];
-              for (const p of candidates) {
-                if (p >= 1 && p <= state.totalPages && !state.search.indexedFlags[p] && batch.length < SLICE_SIZE) {
-                  state.search.indexedFlags[p] = 2; // mark in-flight
-                  batch.push(p);
-                }
-              }
-            }
+        let liveSearchThrottle = null;
+        worker.onmessage = (e) => {
+          if (sessionId !== state.search.indexerSessionId) {
+            worker.terminate();
+            return;
           }
+          const msg = e.data;
+          if (msg.type === 'page') {
+            state.search.pageTexts[msg.page] = msg.text;
+            state.search.indexedFlags[msg.page] = 1;
+            state.search.indexedCount++;
 
-          while (batch.length < SLICE_SIZE && cursor <= state.totalPages) {
-            if (!state.search.indexedFlags[cursor]) {
-              state.search.indexedFlags[cursor] = 2;
-              batch.push(cursor);
+            if (state.search.indexedCount % 10 === 0 || state.search.indexedCount === state.totalPages) {
+              updateIndexStatusPill(state.search.indexedCount >= state.totalPages);
             }
-            cursor++;
-          }
-
-          if (batch.length === 0) {
-            // Check if any unindexed pages remain
-            let remaining = false;
-            for (let p = 1; p <= state.totalPages; p++) {
-              if (state.search.indexedFlags[p] !== 1) {
-                remaining = true;
-                cursor = p;
-                break;
-              }
+            if (state.search.query && !liveSearchThrottle) {
+              liveSearchThrottle = setTimeout(() => {
+                liveSearchThrottle = null;
+                executeSearch(false);
+              }, 160);
             }
-            if (!remaining) {
-              state.search.indexerRunning = false;
-              updateIndexStatusPill(true);
-              idbPut('textIndex', state.fileKey, state.search.pageTexts);
-              if (state.search.query) executeSearch(false);
-              return;
-            }
-          }
-
-          await Promise.all(
-            batch.map(async (pageNum) => {
-              try {
-                const page = await state.pdfDoc.getPage(pageNum);
-                const tc = await page.getTextContent();
-                const str = tc.items.map((it) => it.str).join(' ');
-                state.search.pageTexts[pageNum] = str;
-                state.search.indexedFlags[pageNum] = 1;
-                state.search.indexedCount++;
-              } catch {
-                state.search.indexedFlags[pageNum] = 1;
-                state.search.indexedCount++;
-              }
-            })
-          );
-
-          if (sessionId !== state.search.indexerSessionId) return;
-
-          updateIndexStatusPill(state.search.indexedCount >= state.totalPages);
-
-          // Stream live search matches while user has an active query
-          if (state.search.query) {
-            executeSearch(false);
-          }
-
-          if (state.search.indexedCount < state.totalPages) {
-            processNextSlice();
-          } else {
+          } else if (msg.type === 'done') {
             state.search.indexerRunning = false;
             updateIndexStatusPill(true);
+            idbPut('textIndex', state.fileKey, state.search.pageTexts);
+            if (state.search.query) executeSearch(false);
+            worker.terminate();
+            state.search.worker = null;
+          } else if (msg.type === 'error') {
+            worker.terminate();
+            state.search.worker = null;
+            runFallbackIdleIndexer(sessionId);
+          }
+        };
+
+        worker.onerror = () => {
+          worker.terminate();
+          state.search.worker = null;
+          runFallbackIdleIndexer(sessionId);
+        };
+
+        worker.postMessage({ type: 'start', blobUrl });
+      } catch {
+        // Automatic fallback if sandbox CSP blocks Blob Workers
+        runFallbackIdleIndexer(sessionId);
+      }
+    }
+
+    function runFallbackIdleIndexer(sessionId) {
+      const scheduleIdle = window.requestIdleCallback
+        ? (cb) => window.requestIdleCallback(cb, { timeout: 120 })
+        : (cb) => setTimeout(cb, 20);
+
+      let cursor = 1;
+      const processSlice = () => {
+        if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
+        scheduleIdle(async () => {
+          if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
+          const batch = [];
+          while (batch.length < 8 && cursor <= state.totalPages) {
+            if (!state.search.indexedFlags[cursor]) batch.push(cursor);
+            cursor++;
+          }
+          await Promise.all(
+            batch.map(async (p) => {
+              try {
+                const page = await state.pdfDoc.getPage(p);
+                const tc = await page.getTextContent();
+                state.search.pageTexts[p] = tc.items.map((it) => it.str).join(' ');
+              } catch {}
+              state.search.indexedFlags[p] = 1;
+              state.search.indexedCount++;
+            })
+          );
+          updateIndexStatusPill(state.search.indexedCount >= state.totalPages);
+          if (state.search.query) executeSearch(false);
+          if (state.search.indexedCount < state.totalPages) {
+            processSlice();
+          } else {
+            state.search.indexerRunning = false;
             idbPut('textIndex', state.fileKey, state.search.pageTexts);
           }
         });
       };
-
-      processNextSlice();
+      processSlice();
     }
 
     function updateIndexStatusPill(isComplete) {
@@ -1471,8 +2039,8 @@
         searchBadge.classList.add('hidden');
       } else {
         dot.className = 'w-2 h-2 rounded-full bg-indigo-500 animate-pulse';
-        txt.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}`;
-        searchBadge.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}...`;
+        txt.textContent = `Worker ${state.search.indexedCount}/${state.totalPages}`;
+        searchBadge.textContent = `Worker ${state.search.indexedCount}/${state.totalPages}...`;
         searchBadge.classList.remove('hidden');
       }
     }
@@ -1484,17 +2052,28 @@
       return new RegExp(pattern, flags);
     }
 
-    function executeSearch(jumpToFirst = true) {
-      const rawQuery = document.getElementById('search-input').value.trim();
+    function executeSearch(jumpToFirst = true, sourceQuery = null) {
+      const floatingInput = document.getElementById('search-input');
+      const sidebarInput = document.getElementById('sidebar-search-input');
+      const rawQuery = (sourceQuery !== null ? sourceQuery : floatingInput.value).trim();
+
+      if (floatingInput.value.trim() !== rawQuery) floatingInput.value = rawQuery;
+      if (sidebarInput.value.trim() !== rawQuery) sidebarInput.value = rawQuery;
+
       state.search.query = rawQuery;
       const resultsList = document.getElementById('search-results-list');
+      const sidebarResults = document.getElementById('sidebar-search-results');
       const counterEl = document.getElementById('search-counter');
+      const sidebarCountEl = document.getElementById('sidebar-search-count');
 
       if (!rawQuery || !state.pdfDoc) {
         state.search.matches = [];
         state.search.activeMatchIdx = -1;
         counterEl.textContent = '0 matches';
-        resultsList.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">Type any theorem, formula, or problem number to search across all pages.</div>`;
+        sidebarCountEl.textContent = '0 matches';
+        const emptyHtml = `<div class="p-6 text-center text-xs text-slate-400">Type any theorem, formula, or problem number to search across all pages.</div>`;
+        resultsList.innerHTML = emptyHtml;
+        sidebarResults.innerHTML = emptyHtml;
         refreshAllVisibleSearchLayers();
         return;
       }
@@ -1520,8 +2099,8 @@
             regex.lastIndex++;
             continue;
           }
-          const start = Math.max(0, m.index - 34);
-          const end = Math.min(text.length, m.index + m[0].length + 42);
+          const start = Math.max(0, m.index - 32);
+          const end = Math.min(text.length, m.index + m[0].length + 40);
           matches.push({
             page: p,
             matchIndexOnPage: pageMatchIndex++,
@@ -1529,7 +2108,7 @@
             snippetMatch: m[0],
             snippetAfter: text.slice(m.index + m[0].length, end) + (end < text.length ? '…' : ''),
           });
-          if (matches.length >= 500) break; // Cap rendered DOM results at 500 for instant responsiveness
+          if (matches.length >= 500) break;
         }
         if (matches.length >= 500) break;
       }
@@ -1538,8 +2117,12 @@
 
       if (matches.length === 0) {
         state.search.activeMatchIdx = -1;
-        counterEl.textContent = state.search.indexerRunning ? 'Searching...' : '0 matches';
-        resultsList.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">No matches found for "<strong>${escapeHtml(rawQuery)}</strong>".</div>`;
+        const statusTxt = state.search.indexerRunning ? 'Searching...' : '0 matches';
+        counterEl.textContent = statusTxt;
+        sidebarCountEl.textContent = statusTxt;
+        const noneHtml = `<div class="p-6 text-center text-xs text-slate-400">No matches found for "<strong>${escapeHtml(rawQuery)}</strong>".</div>`;
+        resultsList.innerHTML = noneHtml;
+        sidebarResults.innerHTML = noneHtml;
         refreshAllVisibleSearchLayers();
         return;
       }
@@ -1559,23 +2142,22 @@
 
     function renderSearchResultsUI() {
       const { matches, activeMatchIdx } = state.search;
-      const counterEl = document.getElementById('search-counter');
-      const resultsList = document.getElementById('search-results-list');
+      const label = `Match ${activeMatchIdx + 1} of ${matches.length}${matches.length === 500 ? '+' : ''}`;
+      document.getElementById('search-counter').textContent = label;
+      document.getElementById('sidebar-search-count').textContent = label;
 
-      counterEl.textContent = `Match ${activeMatchIdx + 1} of ${matches.length}${matches.length === 500 ? '+' : ''}`;
-
-      resultsList.innerHTML = matches
-        .slice(0, 150) // Render top 150 snippets in popover for ultra-snappy DOM
+      const html = matches
+        .slice(0, 150)
         .map((m, idx) => {
           const isActive = idx === activeMatchIdx;
-          const bookPage = m.page - state.studyData.pageOffset + 1;
-          const pageTag = bookPage >= 1 ? `PDF p.${m.page} · Book p.${bookPage}` : `PDF p.${m.page}`;
+          const printed = getPrintedLabel(m.page);
+          const pageTag = `p.${printed} (PDF #${m.page})`;
           return `
             <div data-match-idx="${idx}" class="search-result-row p-2.5 cursor-pointer transition flex items-start justify-between gap-2 ${
               isActive ? 'bg-indigo-50/90' : 'hover:bg-slate-50'
             }">
               <div class="min-w-0 flex-1" onclick="goToSearchMatch(${idx}, 'left')">
-                <div class="text-[10px] font-mono tabular-nums font-semibold text-indigo-600 mb-0.5">${pageTag}</div>
+                <div class="text-[10px] font-mono tabular-nums font-semibold text-indigo-600 mb-0.5">${escapeHtml(pageTag)}</div>
                 <p class="text-xs text-slate-700 leading-snug break-words">
                   ${escapeHtml(m.snippetBefore)}<mark class="bg-amber-200 text-slate-900 font-semibold px-0.5 rounded">${escapeHtml(m.snippetMatch)}</mark>${escapeHtml(m.snippetAfter)}
                 </p>
@@ -1593,6 +2175,9 @@
             </div>`;
         })
         .join('');
+
+      document.getElementById('search-results-list').innerHTML = html;
+      document.getElementById('sidebar-search-results').innerHTML = html;
     }
 
     window.goToSearchMatch = function (matchIdx, targetPane = 'left') {
@@ -1604,9 +2189,9 @@
       const hit = matches[wrapped];
       renderSearchResultsUI();
 
-      // Scroll active row into view inside popover
-      const activeRow = document.querySelector(`.search-result-row[data-match-idx="${wrapped}"]`);
-      activeRow?.scrollIntoView({ block: 'nearest' });
+      document.querySelectorAll(`.search-result-row[data-match-idx="${wrapped}"]`).forEach((row) => {
+        row.scrollIntoView({ block: 'nearest' });
+      });
 
       jumpPaneToPage(targetPane, hit.page, 'smooth');
       refreshAllVisibleSearchLayers();
@@ -1620,7 +2205,6 @@
       });
     }
 
-    // Compute exact normalized bounding boxes for search hits on a rendered page
     async function renderSearchBoxesOnSlot(slot, pageNum) {
       slot.searchLayer.innerHTML = '';
       const { query, caseSensitive, wholeWord, matches, activeMatchIdx } = state.search;
@@ -1650,7 +2234,6 @@
                 regex.lastIndex++;
                 continue;
               }
-              // Transform item coordinates from PDF space to top-left viewport space
               const tx = pdfjsLib.Util.transform(vp.transform, item.transform);
               const itemHeight = Math.hypot(tx[2], tx[3]) || item.height || 12;
               const itemWidth = item.width || (item.str.length * itemHeight * 0.5);
@@ -1677,7 +2260,6 @@
         }
       }
 
-      // Render highlight boxes onto the page slot
       normalizedBoxes.forEach((box, idx) => {
         const div = document.createElement('div');
         const isCurrentFocus =
@@ -1704,7 +2286,6 @@
         const normX = (e.clientX - rect.left) / rect.width;
         const normY = (e.clientY - rect.top) / rect.height;
 
-        // 1. Grading Stamp (✓, ✗, ?)
         if (state.activeTool === 'stamp') {
           state.studyData.stamps.push({
             id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1718,7 +2299,6 @@
           return;
         }
 
-        // 2. Margin Note Pin
         if (state.activeTool === 'note') {
           const newNote = {
             id: `nt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1734,7 +2314,6 @@
           return;
         }
 
-        // 3. Click-and-Drag Rectangular Highlight (great for equations & scanned PDFs)
         if (state.activeTool === 'highlight') {
           isDrawingBox = true;
           startX = normX;
@@ -1793,7 +2372,6 @@
       annoLayer.addEventListener('mouseleave', finishDragHighlight);
     }
 
-    // Native Text Selection Highlighting when user drags over text spans
     document.addEventListener('mouseup', () => {
       if (state.activeTool !== 'highlight') return;
       const sel = window.getSelection();
@@ -1841,7 +2419,6 @@
       const annoLayer = slot.annoLayer;
       annoLayer.innerHTML = '';
 
-      // 1. Highlights
       state.studyData.highlights
         .filter((h) => h.page === pageNum)
         .forEach((hl) => {
@@ -1866,7 +2443,6 @@
           });
         });
 
-      // 2. Grading Stamps (✓, ✗, ?)
       const stampStyles = {
         check: { symbol: '✓', cls: 'bg-emerald-50/95 text-emerald-600 border-emerald-300' },
         cross: { symbol: '✗', cls: 'bg-rose-50/95 text-rose-600 border-rose-300' },
@@ -1893,7 +2469,6 @@
           annoLayer.appendChild(badge);
         });
 
-      // 3. Numbered Margin Note Pins
       state.studyData.notes.forEach((note, globalIdx) => {
         if (note.page !== pageNum) return;
         const pin = document.createElement('button');
@@ -1939,37 +2514,50 @@
       if (tool === 'eraser') reader.classList.add('tool-eraser');
     }
 
+    function switchSidebarTab(tabId) {
+      state.activeSidebarTab = tabId;
+      document.querySelectorAll('.sb-panel').forEach((p) => p.classList.add('hidden'));
+      document.getElementById(`panel-${tabId}`).classList.remove('hidden');
+
+      document.querySelectorAll('.sb-tab-btn').forEach((btn) => {
+        const active = btn.dataset.sbTab === tabId;
+        btn.classList.toggle('bg-white', active);
+        btn.classList.toggle('text-indigo-600', active);
+        btn.classList.toggle('font-semibold', active);
+        btn.classList.toggle('shadow-2xs', active);
+        btn.classList.toggle('border', active);
+        btn.classList.toggle('border-slate-200/80', active);
+        btn.classList.toggle('text-slate-600', !active);
+        btn.classList.toggle('font-medium', !active);
+      });
+    }
+
     function updateSidebarUI() {
-      const { bookmarks, notes, stamps, highlights, pageOffset } = state.studyData;
+      const { bookmarks, notes, stamps, highlights } = state.studyData;
 
       document.getElementById('badge-bookmarks').textContent = bookmarks.length;
       document.getElementById('badge-notes').textContent = notes.length;
 
-      const cCheck = stamps.filter((s) => s.type === 'check').length;
-      const cCross = stamps.filter((s) => s.type === 'cross').length;
-      const cReview = stamps.filter((s) => s.type === 'review').length;
-
-      document.getElementById('tally-check').textContent = cCheck;
-      document.getElementById('tally-cross').textContent = cCross;
-      document.getElementById('tally-review').textContent = cReview;
+      document.getElementById('tally-check').textContent = stamps.filter((s) => s.type === 'check').length;
+      document.getElementById('tally-cross').textContent = stamps.filter((s) => s.type === 'cross').length;
+      document.getElementById('tally-review').textContent = stamps.filter((s) => s.type === 'review').length;
       document.getElementById('tally-hl').textContent = highlights.length;
-      document.getElementById('stats-summary').textContent = `${cCheck}✓ · ${cCross}✗ · ${cReview}?`;
 
-      // Render Bookmarks
+      // Render Pinned Bookmarks
       const bmList = document.getElementById('bookmarks-list');
       if (bookmarks.length === 0) {
         bmList.innerHTML = `<div class="text-center py-8 px-3 text-slate-400 text-xs">No bookmarks pinned yet.</div>`;
       } else {
         bmList.innerHTML = bookmarks
           .map((bm) => {
-            const bookPage = bm.page - pageOffset + 1;
-            const meta = bookPage >= 1 ? `PDF p.${bm.page} · Book p.${bookPage}` : `PDF p.${bm.page}`;
+            const printed = getPrintedLabel(bm.page);
+            const meta = `p.${printed} (PDF #${bm.page})`;
             return `
               <div class="bg-slate-50 hover:bg-slate-100/80 border border-slate-200 rounded-xl p-2.5 transition group">
                 <div class="flex items-start justify-between gap-2">
                   <div>
                     <p class="text-xs font-semibold text-slate-800 leading-snug">${escapeHtml(bm.label)}</p>
-                    <p class="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">${meta}</p>
+                    <p class="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">${escapeHtml(meta)}</p>
                   </div>
                   <button onclick="deleteBookmark('${bm.id}')" title="Delete Bookmark"
                     class="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-600 p-1 transition">
@@ -1998,14 +2586,14 @@
       } else {
         notesList.innerHTML = notes
           .map((n, idx) => {
-            const bookPage = n.page - pageOffset + 1;
-            const label = bookPage >= 1 ? `PDF p.${n.page} (Book p.${bookPage})` : `PDF p.${n.page}`;
+            const printed = getPrintedLabel(n.page);
+            const label = `p.${printed} (PDF #${n.page})`;
             return `
               <div class="bg-sky-50/50 hover:bg-sky-50 border border-sky-200/80 rounded-xl p-2.5 transition">
                 <div class="flex items-center justify-between mb-1">
                   <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-900">
                     <span class="w-4 h-4 rounded-full bg-sky-600 text-white text-[10px] flex items-center justify-center">${idx + 1}</span>
-                    ${label}
+                    ${escapeHtml(label)}
                   </span>
                   <div class="flex items-center gap-1.5">
                     <button onclick="jumpPaneToPage('left', ${n.page})" class="text-[11px] font-medium text-indigo-600 hover:underline">Go</button>
@@ -2049,7 +2637,7 @@
         <span class="w-5 h-5 rounded-full bg-sky-600 text-white text-[11px] font-bold flex items-center justify-center">${idx + 1}</span>
         Margin Note #${idx + 1}
       `;
-      document.getElementById('note-modal-meta').textContent = `PDF Page ${note.page}`;
+      document.getElementById('note-modal-meta').textContent = `Printed p.${getPrintedLabel(note.page)} · PDF Page #${note.page}`;
       const ta = document.getElementById('note-textarea');
       ta.value = note.text || '';
       document.getElementById('note-modal').classList.remove('hidden');
@@ -2058,7 +2646,6 @@
 
     // ==================== EVENT WIRING ====================
     function initEventListeners() {
-      // File Inputs
       const handleFile = async (file) => {
         if (!file || file.type !== 'application/pdf') {
           showToast('Please choose a valid PDF file.', 'warn');
@@ -2074,9 +2661,9 @@
         if (e.target.files?.[0]) handleFile(e.target.files[0]);
       });
 
-      // Sample Workbook Trigger
+      // Sample 6-Page Workbook Trigger
       const openSample = async () => {
-        const blob = buildSampleTextbookBlob();
+        const blob = await buildSampleTextbookBlob();
         await loadPdfBlob(blob, 'Sample_Calculus_LinearAlgebra.pdf', true);
       };
       document.getElementById('btn-load-sample').addEventListener('click', openSample);
@@ -2131,9 +2718,24 @@
         });
       });
 
+      // Sync Zoom Toggle
+      document.getElementById('btn-sync-zoom').addEventListener('click', (e) => {
+        state.syncZoom = !state.syncZoom;
+        e.currentTarget.classList.toggle('bg-indigo-600', state.syncZoom);
+        e.currentTarget.classList.toggle('text-white', state.syncZoom);
+        e.currentTarget.classList.toggle('border-indigo-600', state.syncZoom);
+        e.currentTarget.classList.toggle('bg-slate-100', !state.syncZoom);
+        e.currentTarget.classList.toggle('text-slate-600', !state.syncZoom);
+        if (state.syncZoom && state.pdfDoc) {
+          setPaneZoom('right', state.panes.left.zoom, false);
+        }
+        showToast(state.syncZoom ? 'Zoom synced across both panes' : 'Independent pane zoom');
+      });
+
       // Ctrl+F / Cmd+F Search Popover & Global Shortcuts
       const searchPopover = document.getElementById('search-popover');
       const searchInput = document.getElementById('search-input');
+      const sidebarSearchInput = document.getElementById('sidebar-search-input');
 
       const openSearchBar = () => {
         state.search.isOpen = true;
@@ -2151,7 +2753,6 @@
       document.getElementById('btn-close-search').addEventListener('click', closeSearchBar);
 
       document.addEventListener('keydown', (e) => {
-        // Intercept Ctrl+F or Cmd+F
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
           e.preventDefault();
           openSearchBar();
@@ -2174,14 +2775,18 @@
       let searchDebounce = null;
       searchInput.addEventListener('input', () => {
         clearTimeout(searchDebounce);
-        searchDebounce = setTimeout(() => executeSearch(true), 120);
+        searchDebounce = setTimeout(() => executeSearch(true, searchInput.value), 120);
+      });
+      sidebarSearchInput.addEventListener('input', () => {
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => executeSearch(true, sidebarSearchInput.value), 120);
       });
 
       searchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
           if (state.search.matches.length === 0) {
-            executeSearch(true);
+            executeSearch(true, searchInput.value);
           } else if (e.shiftKey) {
             goToSearchMatch(state.search.activeMatchIdx - 1, 'left');
           } else {
@@ -2215,28 +2820,18 @@
         executeSearch(true);
       });
 
-      // Sidebar Toggle & Tabs
+      // Sidebar Toggle, Tabs & Outline Filter
       document.getElementById('btn-toggle-sidebar').addEventListener('click', () => {
         state.sidebarOpen = !state.sidebarOpen;
         document.getElementById('sidebar').classList.toggle('hidden', !state.sidebarOpen);
       });
 
-      document.getElementById('tab-bookmarks').addEventListener('click', () => {
-        document.getElementById('panel-bookmarks').classList.remove('hidden');
-        document.getElementById('panel-notes').classList.add('hidden');
-        document.getElementById('tab-bookmarks').className =
-          'flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex items-center justify-center gap-1';
-        document.getElementById('tab-notes').className =
-          'flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1';
+      document.querySelectorAll('.sb-tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => switchSidebarTab(btn.dataset.sbTab));
       });
 
-      document.getElementById('tab-notes').addEventListener('click', () => {
-        document.getElementById('panel-notes').classList.remove('hidden');
-        document.getElementById('panel-bookmarks').classList.add('hidden');
-        document.getElementById('tab-notes').className =
-          'flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold bg-white text-indigo-600 shadow-2xs border border-slate-200/80 flex items-center justify-center gap-1';
-        document.getElementById('tab-bookmarks').className =
-          'flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center justify-center gap-1';
+      document.getElementById('outline-filter-input').addEventListener('input', () => {
+        renderOutlineUI();
       });
 
       // Single vs Split View
@@ -2314,23 +2909,23 @@
         });
       });
 
-      // Page Input (supports both PDF page e.g. "42" and printed Book page e.g. "b15" or "p15")
+      // Page Input (supports native printed labels e.g. 'ii', '142' and raw PDF page '#168')
       ['left', 'right'].forEach((paneId) => {
         const input = document.getElementById(`${paneId}-page-input`);
         const parseAndJump = () => {
-          const raw = input.value.trim().toLowerCase();
-          if (raw.startsWith('b') || raw.startsWith('p')) {
-            const bookNum = parseInt(raw.slice(1), 10);
-            if (!isNaN(bookNum)) {
-              jumpPaneToPage(paneId, bookNum + state.studyData.pageOffset - 1);
-              return;
-            }
+          const resolved = resolveUserPageInput(input.value);
+          if (resolved) {
+            jumpPaneToPage(paneId, resolved);
+          } else {
+            syncPanePageIndicators(paneId);
           }
-          jumpPaneToPage(paneId, raw);
         };
         input.addEventListener('change', parseAndJump);
         input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') parseAndJump();
+          if (e.key === 'Enter') {
+            parseAndJump();
+            input.blur();
+          }
         });
 
         document.getElementById(`${paneId}-scroll-container`).addEventListener(
@@ -2340,7 +2935,7 @@
         );
       });
 
-      // Textbook Page Offset Calibration
+      // Manual Page Offset Fallback
       document.getElementById('page-offset-input').addEventListener('change', (e) => {
         const val = Math.max(1, parseInt(e.target.value, 10) || 1);
         e.target.value = val;
@@ -2348,15 +2943,14 @@
         scheduleSaveStudyData();
         syncPanePageIndicators('left');
         syncPanePageIndicators('right');
-        showToast(`Book Page 1 aligned to PDF Page ${val}`);
+        showToast(`Book Page 1 aligned to PDF Page #${val}`);
       });
 
       // Bookmark Modal
       function openBookmarkModal(pageNum) {
         state.pendingBookmarkPage = pageNum;
-        const bookPage = pageNum - state.studyData.pageOffset + 1;
-        document.getElementById('bookmark-modal-subtitle').textContent =
-          bookPage >= 1 ? `PDF Page ${pageNum} (Printed Book Page ${bookPage})` : `PDF Page ${pageNum}`;
+        const printed = getPrintedLabel(pageNum);
+        document.getElementById('bookmark-modal-subtitle').textContent = `Printed p.${printed} · PDF Page #${pageNum}`;
         const input = document.getElementById('bookmark-label-input');
         input.value = '';
         document.getElementById('bookmark-modal').classList.remove('hidden');
@@ -2369,7 +2963,8 @@
 
       const confirmBookmark = () => {
         if (!state.pendingBookmarkPage) return;
-        const label = document.getElementById('bookmark-label-input').value.trim() || `Page ${state.pendingBookmarkPage}`;
+        const printed = getPrintedLabel(state.pendingBookmarkPage);
+        const label = document.getElementById('bookmark-label-input').value.trim() || `Page ${printed}`;
         state.studyData.bookmarks.push({
           id: `bm_${Date.now()}`,
           label,
@@ -2423,7 +3018,7 @@
           return;
         }
         const payload = {
-          app: 'ScholarSplitTurbo',
+          app: 'ScholarSplitUltra',
           exportedAt: new Date().toISOString(),
           fileName: state.fileName,
           studyData: state.studyData,
