@@ -642,7 +642,7 @@
             <span id="index-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
             <span id="index-status-text">Idle</span>
           </span>
-          <span id="cache-telemetry" class="font-mono tabular-nums text-[10px] opacity-75" title="Cached HiDPI ImageBitmaps">0/24 GPU</span>
+          <span id="cache-telemetry" class="font-mono tabular-nums text-[10px] opacity-75" title="Sharp page bitmaps cached in memory (pages · MB used / budget)">0p · 0 MB</span>
         </div>
 
         <!-- Manual Page Offset Calibration -->
@@ -677,7 +677,7 @@
           </div>
           <h2 class="text-lg font-bold">Ultra-Fast 600+ Page Active-Recall Textbook Reader</h2>
           <p class="text-sm opacity-75 mt-1.5 leading-relaxed">
-            Drop any large textbook PDF here. Engineered with velocity-gated scroll skipping, <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">0.4x</code> draft-first rendering, a 24-page <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">ImageBitmap</code> GPU cache, pinned formula snapshots, a missed-problem review queue, and an off-thread Web Worker <kbd class="px-1.5 py-0.5 text-xs font-mono border border-slate-400/40 rounded">Ctrl+F</kbd> search engine.
+            Drop any large textbook PDF here. Engineered with velocity-gated scroll skipping, <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">0.4x</code> draft-first rendering, a memory-budgeted <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">ImageBitmap</code> cache with direction-aware prefetch, instant thumbnails on reopen, pinned formula snapshots, a missed-problem review queue, and an idle-time <kbd class="px-1.5 py-0.5 text-xs font-mono border border-slate-400/40 rounded">Ctrl+F</kbd> search engine.
           </p>
           <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
             <label class="cursor-pointer bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-xs">
@@ -952,10 +952,24 @@
 
     const PAGE_GAP = 18;
     const OVERSCAN = 1;
-    const DRAFT_SCALE = 0.4;              // Unconditional 0.4x draft pass for <8ms initial paint
-    const BITMAP_CACHE_MAX = 24;          // 24-page GPU ImageBitmap LRU cache
+    const DRAFT_SCALE = 0.4;              // Low-res draft pass, used only while scrolling with no thumbnail available
     const VELOCITY_SKIP_THRESHOLD = 2.5;  // px/ms threshold to defer canvas draws during fast scrubbing
     const MAX_SHELF_BLOB_BYTES = 120 * 1024 * 1024; // Store PDFs up to 120 MB in IndexedDB bookshelf
+
+    // Sharp-bitmap cache is bounded by decoded bytes (w*h*4), not page count: one page at
+    // 260% zoom on a 2x display is ~50 MB, so a fixed page count can exhaust tab memory.
+    const DEVICE_MEM_GB = navigator.deviceMemory || 4;
+    const BITMAP_CACHE_BUDGET_BYTES = (DEVICE_MEM_GB <= 2 ? 128 : DEVICE_MEM_GB <= 4 ? 256 : 400) * 1024 * 1024;
+    const BITMAP_CACHE_MAX_ENTRIES = 80;  // Hard cap on entry count regardless of byte size
+
+    // Direction-aware idle prefetch
+    const PREFETCH_AHEAD = 3;             // Pages pre-rendered in the scroll direction
+    const PREFETCH_BEHIND = 1;            // Pages pre-rendered against the scroll direction
+
+    // Persistent per-page thumbnails: instant placeholders on revisit/reopen instead of draft re-renders
+    const THUMB_WIDTH = 320;              // Thumbnail pixel width (JPEG, ~15-30 KB each)
+    const THUMB_DECODED_MAX = 48;         // Decoded thumbnail ImageBitmaps held in memory (~0.4 MB each)
+    const THUMB_FLUSH_MS = 1500;          // Batch thumbnail writes to IndexedDB
 
     const HIGHLIGHT_COLORS = {
       yellow: 'rgba(253, 224, 71, 0.45)',
@@ -984,9 +998,21 @@
       labelToPageMap: new Map(),
       outlineItems: [],
 
-      // 24-Page LRU ImageBitmap GPU Cache & Deduplicated In-Flight Render Promises
+      // Byte-budgeted LRU ImageBitmap Cache & Deduplicated In-Flight Render Promises
       bitmapCache: new Map(),
+      bitmapCacheBytes: 0,
       inflightSharpRenders: new Map(),
+
+      // Per-page thumbnails: encoded JPEG blobs (persisted) + small LRU of decoded bitmaps
+      thumbBlobs: new Map(),       // pageNum -> Blob
+      thumbDecoded: new Map(),     // pageNum -> ImageBitmap (LRU)
+      thumbDecoding: new Map(),    // pageNum -> Promise<ImageBitmap|null>
+      thumbPendingWrites: new Map(), // pageNum -> Blob awaiting IndexedDB flush
+      thumbFlushTimer: null,
+
+      // Resolves once the first sharp page has painted; deferred work (search indexing) waits on it
+      firstPaintPromise: null,
+      firstPaintResolve: null,
 
       // Workspace UI
       themeMode: 'light',        // 'light' | 'sepia' | 'dark'
@@ -1018,6 +1044,7 @@
           lastScrollTop: 0,
           lastScrollTime: 0,
           scrollVelocity: 0,
+          scrollDir: 1,
           scrollIdleTimer: null,
           rafPending: false,
         },
@@ -1031,6 +1058,7 @@
           lastScrollTop: 0,
           lastScrollTime: 0,
           scrollVelocity: 0,
+          scrollDir: 1,
           scrollIdleTimer: null,
           rafPending: false,
         },
@@ -1051,7 +1079,7 @@
         scratchpad: '',
       },
 
-      // Off-Thread Web Worker Search & Fallback Engine
+      // Idle-time full-text search indexer (shares the main pdf.js document)
       search: {
         isOpen: false,
         query: '',
@@ -1062,7 +1090,6 @@
         indexedCount: 0,
         indexerRunning: false,
         indexerSessionId: 0,
-        worker: null,
         matches: [],
         activeMatchIdx: -1,
         pageBoxCache: new Map(),
@@ -1074,11 +1101,31 @@
       editingNoteTag: '',
     };
 
-    // ==================== 24-PAGE LRU IMAGEBITMAP GPU CACHE ====================
+    // ==================== BYTE-BUDGETED LRU IMAGEBITMAP CACHE ====================
+    function getRenderDpr() {
+      return Math.min(window.devicePixelRatio || 1, 2);
+    }
+
     function getBitmapCacheKey(pageNum, zoom) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const effectiveScale = +(zoom * dpr).toFixed(2);
+      const effectiveScale = +(zoom * getRenderDpr()).toFixed(2);
       return `${pageNum}_${effectiveScale}`;
+    }
+
+    function bitmapBytes(entry) {
+      return entry ? entry.width * entry.height * 4 : 0;
+    }
+
+    function estimatePageBitmapBytes(pageNum, zoom) {
+      const s = zoom * getRenderDpr();
+      return Math.ceil(state.baseWidths[pageNum] * s) * Math.ceil(state.baseHeights[pageNum] * s) * 4;
+    }
+
+    function dropBitmapEntry(key) {
+      const entry = state.bitmapCache.get(key);
+      if (!entry) return;
+      state.bitmapCacheBytes -= bitmapBytes(entry);
+      try { entry.bitmap.close(); } catch {}
+      state.bitmapCache.delete(key);
     }
 
     function getCachedBitmap(pageNum, zoom) {
@@ -1092,112 +1139,322 @@
 
     function putCachedBitmap(pageNum, zoom, bitmap) {
       const key = getBitmapCacheKey(pageNum, zoom);
-      if (state.bitmapCache.has(key)) {
-        const old = state.bitmapCache.get(key);
-        if (old && old.bitmap !== bitmap) {
-          try { old.bitmap.close(); } catch {}
-        }
-        state.bitmapCache.delete(key);
+      if (state.bitmapCache.has(key) && state.bitmapCache.get(key).bitmap !== bitmap) {
+        dropBitmapEntry(key);
       }
-      state.bitmapCache.set(key, { bitmap, width: bitmap.width, height: bitmap.height });
+      state.bitmapCache.delete(key);
+      const entry = { bitmap, width: bitmap.width, height: bitmap.height };
+      state.bitmapCache.set(key, entry);
+      state.bitmapCacheBytes += bitmapBytes(entry);
 
-      while (state.bitmapCache.size > BITMAP_CACHE_MAX) {
-        const oldestKey = state.bitmapCache.keys().next().value;
-        const oldest = state.bitmapCache.get(oldestKey);
-        if (oldest && oldest.bitmap) {
-          try { oldest.bitmap.close(); } catch {}
-        }
-        state.bitmapCache.delete(oldestKey);
+      // Evict least-recently-used until within budget. The newest entry always survives,
+      // even if it alone exceeds the budget (it is the page the reader is looking at).
+      while (
+        state.bitmapCache.size > 1 &&
+        (state.bitmapCacheBytes > BITMAP_CACHE_BUDGET_BYTES || state.bitmapCache.size > BITMAP_CACHE_MAX_ENTRIES)
+      ) {
+        dropBitmapEntry(state.bitmapCache.keys().next().value);
       }
       updateCacheTelemetry();
+      return entry;
     }
 
     function clearBitmapCache() {
-      for (const [, entry] of state.bitmapCache.entries()) {
-        if (entry && entry.bitmap) {
-          try { entry.bitmap.close(); } catch {}
-        }
+      for (const entry of state.bitmapCache.values()) {
+        try { entry.bitmap.close(); } catch {}
       }
       state.bitmapCache.clear();
+      state.bitmapCacheBytes = 0;
       state.inflightSharpRenders.clear();
       updateCacheTelemetry();
     }
 
     function updateCacheTelemetry() {
       const el = document.getElementById('cache-telemetry');
-      if (el) el.textContent = `${state.bitmapCache.size}/${BITMAP_CACHE_MAX} GPU`;
+      if (!el) return;
+      const usedMb = Math.round(state.bitmapCacheBytes / 1048576);
+      const budgetMb = Math.round(BITMAP_CACHE_BUDGET_BYTES / 1048576);
+      el.textContent = `${state.bitmapCache.size}p · ${usedMb}/${budgetMb} MB`;
+    }
+
+    // ==================== PERSISTENT PAGE THUMBNAILS ====================
+    // A small JPEG per page, produced as a by-product of every sharp render (a GPU downscale of a
+    // bitmap we already have, no extra PDF rendering). Persisted per book so that on revisit or
+    // reopen a page paints instantly from its thumbnail while the sharp render runs.
+    function thumbKey(fileKey, pageNum) {
+      return `${fileKey}|${pageNum}`;
+    }
+
+    function resetThumbnails() {
+      flushThumbnailWrites();
+      for (const bmp of state.thumbDecoded.values()) {
+        try { bmp.close(); } catch {}
+      }
+      state.thumbDecoded.clear();
+      state.thumbDecoding.clear();
+      state.thumbBlobs.clear();
+    }
+
+    async function loadThumbnailsForBook(fileKey) {
+      const prefix = `${fileKey}|`;
+      const entries = await idbGetRange('thumbs', IDBKeyRange.bound(prefix, `${prefix}￿`));
+      if (state.fileKey !== fileKey) return;
+      for (const { key, value } of entries) {
+        const pageNum = parseInt(key.slice(prefix.length), 10);
+        if (pageNum > 0 && value instanceof Blob && !state.thumbBlobs.has(pageNum)) {
+          state.thumbBlobs.set(pageNum, value);
+        }
+      }
+    }
+
+    function getDecodedThumb(pageNum) {
+      const bmp = state.thumbDecoded.get(pageNum);
+      if (!bmp) return null;
+      state.thumbDecoded.delete(pageNum);
+      state.thumbDecoded.set(pageNum, bmp);
+      return bmp;
+    }
+
+    function rememberDecodedThumb(pageNum, bmp) {
+      const old = state.thumbDecoded.get(pageNum);
+      if (old && old !== bmp) {
+        try { old.close(); } catch {}
+      }
+      state.thumbDecoded.delete(pageNum);
+      state.thumbDecoded.set(pageNum, bmp);
+      while (state.thumbDecoded.size > THUMB_DECODED_MAX) {
+        const oldestKey = state.thumbDecoded.keys().next().value;
+        try { state.thumbDecoded.get(oldestKey).close(); } catch {}
+        state.thumbDecoded.delete(oldestKey);
+      }
+    }
+
+    // Returns a Promise<ImageBitmap|null>, or null when no thumbnail exists for this page.
+    function decodeThumb(pageNum) {
+      if (state.thumbDecoding.has(pageNum)) return state.thumbDecoding.get(pageNum);
+      const blob = state.thumbBlobs.get(pageNum);
+      if (!blob || typeof createImageBitmap !== 'function') return null;
+      const fileKey = state.fileKey;
+      const promise = createImageBitmap(blob)
+        .then((bmp) => {
+          if (state.fileKey !== fileKey) {
+            bmp.close();
+            return null;
+          }
+          rememberDecodedThumb(pageNum, bmp);
+          return bmp;
+        })
+        .catch(() => null)
+        .finally(() => state.thumbDecoding.delete(pageNum));
+      state.thumbDecoding.set(pageNum, promise);
+      return promise;
+    }
+
+    function captureThumbnail(pageNum, sharpBitmap) {
+      if (state.thumbBlobs.has(pageNum) || !state.fileKey) return;
+      const fileKey = state.fileKey;
+      const w = THUMB_WIDTH;
+      const h = Math.max(1, Math.round((sharpBitmap.height / sharpBitmap.width) * w));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', { alpha: false });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sharpBitmap, 0, 0, w, h);
+      // Reserve the slot synchronously so concurrent sharp renders do not encode twice
+      state.thumbBlobs.set(pageNum, null);
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(c).then((bmp) => {
+          if (state.fileKey === fileKey) rememberDecodedThumb(pageNum, bmp);
+          else bmp.close();
+        }).catch(() => {});
+      }
+      c.toBlob((blob) => {
+        c.width = 0;
+        c.height = 0;
+        if (state.fileKey !== fileKey) return;
+        if (!blob) {
+          state.thumbBlobs.delete(pageNum);
+          return;
+        }
+        state.thumbBlobs.set(pageNum, blob);
+        state.thumbPendingWrites.set(pageNum, blob);
+        if (!state.thumbFlushTimer) {
+          state.thumbFlushTimer = setTimeout(flushThumbnailWrites, THUMB_FLUSH_MS);
+        }
+      }, 'image/jpeg', 0.72);
+    }
+
+    function flushThumbnailWrites() {
+      clearTimeout(state.thumbFlushTimer);
+      state.thumbFlushTimer = null;
+      if (!state.fileKey || state.thumbPendingWrites.size === 0) return;
+      const records = [];
+      for (const [pageNum, blob] of state.thumbPendingWrites.entries()) {
+        records.push([thumbKey(state.fileKey, pageNum), blob]);
+      }
+      state.thumbPendingWrites.clear();
+      idbPutMany('thumbs', records);
+    }
+
+    // Paint the best placeholder we have into a slot without rendering the PDF. Returns true if
+    // something was painted synchronously; may also paint later once a thumbnail finishes decoding.
+    function paintThumbPlaceholder(slot, pageNum) {
+      const bmp = getDecodedThumb(pageNum);
+      if (bmp) {
+        drawPlaceholderBitmap(slot, bmp);
+        return true;
+      }
+      const pending = decodeThumb(pageNum);
+      if (pending) {
+        pending.then((decoded) => {
+          // Only fill a still-empty canvas; never cover a draft or sharp render
+          if (decoded && slot.el.isConnected && slot.renderTier === 'none') {
+            drawPlaceholderBitmap(slot, decoded);
+          }
+        });
+      }
+      return false;
+    }
+
+    function drawPlaceholderBitmap(slot, bmp) {
+      slot.canvas.width = bmp.width;
+      slot.canvas.height = bmp.height;
+      const ctx = slot.canvas.getContext('2d', { alpha: false });
+      ctx.drawImage(bmp, 0, 0);
+      slot.renderTier = 'thumb';
+      removeDraftBadge(slot);
     }
 
     // ==================== INDEXEDDB MULTI-BOOK SHELF & CACHE ENGINE ====================
     const DB_NAME = 'ScholarSplitProDB';
-    const DB_VERSION = 1;
+    const DB_VERSION = 2;
+    // v1 -> v2: PDF bytes move out of 'bookshelf' (now metadata only) into 'pdfBlobs', written
+    // once per book. 'lastFile' becomes a { fileKey, fileName } pointer. 'thumbs' is new.
 
+    let dbPromise = null;
     function openDatabase() {
-      return new Promise((resolve, reject) => {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
-          if (!db.objectStoreNames.contains('studyData')) db.createObjectStore('studyData');
-          if (!db.objectStoreNames.contains('textIndex')) db.createObjectStore('textIndex');
-          if (!db.objectStoreNames.contains('outlineCache')) db.createObjectStore('outlineCache');
-          if (!db.objectStoreNames.contains('bookshelf')) db.createObjectStore('bookshelf');
-          if (!db.objectStoreNames.contains('lastFile')) db.createObjectStore('lastFile');
+          const tx = e.target.transaction;
+          for (const name of ['studyData', 'textIndex', 'outlineCache', 'bookshelf', 'lastFile', 'pdfBlobs', 'thumbs']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+          if (e.oldVersion >= 1 && e.oldVersion < 2) migrateV1Blobs(tx);
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          // Another tab upgrading the schema: let it proceed, reconnect on next call
+          db.onversionchange = () => {
+            db.close();
+            dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          dbPromise = null;
+          reject(req.error);
+        };
+        req.onblocked = () => console.warn('IndexedDB upgrade blocked by another open tab');
       });
+      return dbPromise;
     }
 
-    async function idbGet(storeName, key) {
+    function migrateV1Blobs(tx) {
+      const shelf = tx.objectStore('bookshelf');
+      const blobs = tx.objectStore('pdfBlobs');
+      shelf.openCursor().onsuccess = (ev) => {
+        const cursor = ev.target.result;
+        if (!cursor) return;
+        const entry = cursor.value;
+        if (entry && entry.blob) {
+          blobs.put(entry.blob, cursor.key);
+          const { blob, ...meta } = entry;
+          cursor.update(meta);
+        }
+        cursor.continue();
+      };
+      const lastFile = tx.objectStore('lastFile');
+      lastFile.get('recent').onsuccess = (ev) => {
+        const recent = ev.target.result;
+        if (recent && recent.blob) {
+          blobs.put(recent.blob, recent.fileKey);
+          lastFile.put({ fileKey: recent.fileKey, fileName: recent.fileName }, 'recent');
+        }
+      };
+    }
+
+    // Runs one request against a store and resolves with its result (or the fallback on error).
+    async function idbRequest(storeName, mode, makeRequest, fallback) {
       try {
         const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).get(key);
-          req.onsuccess = () => resolve(req.result ?? null);
-          req.onerror = () => resolve(null);
+        return await new Promise((resolve) => {
+          const tx = db.transaction(storeName, mode);
+          const req = makeRequest(tx.objectStore(storeName));
+          let result = fallback;
+          if (req) req.onsuccess = () => { result = req.result ?? fallback; };
+          tx.oncomplete = () => resolve(mode === 'readwrite' && !req ? true : result);
+          tx.onerror = () => resolve(fallback);
+          tx.onabort = () => resolve(fallback);
         });
       } catch {
-        return null;
+        return fallback;
       }
+    }
+
+    function idbGet(storeName, key) {
+      return idbRequest(storeName, 'readonly', (st) => st.get(key), null);
     }
 
     async function idbPut(storeName, key, value) {
-      try {
-        const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction(storeName, 'readwrite');
-          tx.objectStore(storeName).put(value, key);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-        });
-      } catch {
-        return false;
-      }
+      const ok = await idbRequest(storeName, 'readwrite', (st) => { st.put(value, key); }, false);
+      return ok === true;
     }
 
-    async function idbDelete(storeName, key) {
-      try {
-        const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction(storeName, 'readwrite');
-          tx.objectStore(storeName).delete(key);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-        });
-      } catch {
-        return false;
-      }
+    async function idbPutMany(storeName, records) {
+      if (!records.length) return true;
+      const ok = await idbRequest(storeName, 'readwrite', (st) => {
+        for (const [key, value] of records) st.put(value, key);
+      }, false);
+      return ok === true;
     }
 
-    async function idbGetAllValues(storeName) {
+    async function idbDelete(storeName, keyOrRange) {
+      const ok = await idbRequest(storeName, 'readwrite', (st) => { st.delete(keyOrRange); }, false);
+      return ok === true;
+    }
+
+    function idbGetAllValues(storeName) {
+      return idbRequest(storeName, 'readonly', (st) => st.getAll(), []);
+    }
+
+    function idbGetAllKeys(storeName) {
+      return idbRequest(storeName, 'readonly', (st) => st.getAllKeys(), []);
+    }
+
+    function idbCount(storeName, keyOrRange) {
+      return idbRequest(storeName, 'readonly', (st) => st.count(keyOrRange), 0);
+    }
+
+    // Returns [{ key, value }] for a key range, in one transaction.
+    async function idbGetRange(storeName, range) {
       try {
         const db = await openDatabase();
-        return new Promise((resolve) => {
+        return await new Promise((resolve) => {
           const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => resolve([]);
+          const st = tx.objectStore(storeName);
+          const keysReq = st.getAllKeys(range);
+          const valsReq = st.getAll(range);
+          tx.oncomplete = () => {
+            const keys = keysReq.result || [];
+            const vals = valsReq.result || [];
+            resolve(keys.map((key, i) => ({ key, value: vals[i] })));
+          };
+          tx.onerror = () => resolve([]);
+          tx.onabort = () => resolve([]);
         });
       } catch {
         return [];
@@ -1228,27 +1485,34 @@
     }
 
     async function saveBookToShelf(fileKey, fileName, totalPages, blob) {
-      const canStoreBlob = blob && blob.size <= MAX_SHELF_BLOB_BYTES;
+      const existing = await idbGet('bookshelf', fileKey);
       const entry = {
+        ...(existing || {}),
         fileKey,
         fileName,
         totalPages,
         lastOpened: Date.now(),
         lastLeftPage: state.studyData.lastLeftPage || 1,
         lastRightPage: state.studyData.lastRightPage || 1,
-        blob: canStoreBlob ? blob : null,
       };
       await idbPut('bookshelf', fileKey, entry);
-      if (canStoreBlob) {
-        await idbPut('lastFile', 'recent', { fileKey, fileName, blob });
+
+      // The PDF bytes are written at most once per book: skip if already stored
+      // (always the case when the book was itself resumed from the shelf).
+      let hasBlob = (await idbCount('pdfBlobs', fileKey)) > 0;
+      if (!hasBlob && blob && blob.size <= MAX_SHELF_BLOB_BYTES) {
+        hasBlob = await idbPut('pdfBlobs', fileKey, blob);
+      }
+      if (hasBlob) {
+        await idbPut('lastFile', 'recent', { fileKey, fileName });
       }
       await refreshShelfBadge();
     }
 
     async function refreshShelfBadge() {
-      const books = await idbGetAllValues('bookshelf');
+      const count = await idbCount('bookshelf');
       const badge = document.getElementById('shelf-count-badge');
-      if (badge) badge.textContent = books.length;
+      if (badge) badge.textContent = count;
     }
 
     // ==================== TOAST NOTIFICATIONS ====================
@@ -1495,12 +1759,10 @@
       try {
         state.search.indexerSessionId++;
         state.search.indexerRunning = false;
-        if (state.search.worker) {
-          state.search.worker.terminate();
-          state.search.worker = null;
-        }
 
+        resetThumbnails();
         clearBitmapCache();
+        state.firstPaintPromise = new Promise((resolve) => { state.firstPaintResolve = resolve; });
         if (state.activeBlobUrl) {
           URL.revokeObjectURL(state.activeBlobUrl);
         }
@@ -1539,8 +1801,11 @@
         state.baseHeights.fill(defaultH);
         state.pageMeasured[1] = 1;
 
-        // Restore study data from IndexedDB
-        const savedStudy = await idbGet('studyData', state.fileKey);
+        // Restore study data and persisted page thumbnails from IndexedDB in parallel
+        const [savedStudy] = await Promise.all([
+          idbGet('studyData', state.fileKey),
+          loadThumbnailsForBook(state.fileKey),
+        ]);
         if (savedStudy) {
           state.studyData = {
             pageOffset: savedStudy.pageOffset || 1,
@@ -1634,8 +1899,8 @@
         // Persist book to IndexedDB Bookshelf
         saveBookToShelf(state.fileKey, fileName, state.totalPages, fileOrBlob);
 
-        // Start off-main-thread Web Worker full-text search index
-        initFullTextSearchIndex(blobUrl);
+        // Full-text search index: loads from cache, or builds during idle time after first paint
+        initFullTextSearchIndex();
       } catch (err) {
         console.error('PDF load failed:', err);
         showToast('Failed to load PDF file.', 'warn');
@@ -1905,9 +2170,12 @@
             searchLayer,
             annoLayer,
             draftBadge: null,
-            renderTask: null,
-            renderTier: 'none', // 'none' | 'draft' | 'sharp'
-            renderedZoom: 0,
+            renderTask: null,       // in-flight draft pdf.js RenderTask
+            renderTier: 'none',     // what the canvas currently shows: 'none' | 'thumb' | 'draft' | 'sharp'
+            renderedZoom: 0,        // zoom the 'draft'/'sharp' content was rendered for
+            draftGen: 0,            // bumped to invalidate an in-flight draft
+            draftPending: false,
+            pendingSharpKey: null,  // bitmap cache key of the sharp render in flight for this slot
             textLayerMounted: false,
           };
           pane.mountedSlots.set(pageNum, slot);
@@ -1920,34 +2188,35 @@
           slot.el.style.height = `${hPx}px`;
         }
 
-        // 1) Check 24-page LRU ImageBitmap GPU Cache first (<1ms instant blit!)
-        const cachedEntry = getCachedBitmap(pageNum, pane.zoom);
-        if (cachedEntry && (slot.renderTier !== 'sharp' || slot.renderedZoom !== pane.zoom)) {
-          if (slot.renderTask) {
-            try { slot.renderTask.cancel(); } catch {}
-            slot.renderTask = null;
+        const sharpIsCurrent = slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom;
+        if (!sharpIsCurrent) {
+          const cachedEntry = getCachedBitmap(pageNum, pane.zoom);
+          if (cachedEntry) {
+            // 1) Sharp bitmap already cached (rendered by the other pane or by prefetch): instant blit
+            blitSharpEntry(slot, cachedEntry, pane.zoom);
+          } else if (slot.renderTier === 'none') {
+            // 2) Nothing on the canvas yet. Cheapest first: a persisted thumbnail (no PDF work).
+            // Pages that already show something at another zoom keep it, CSS-stretched, until
+            // the sharp render lands, instead of paying for a throwaway draft render.
+            const paintedThumb = paintThumbPlaceholder(slot, pageNum);
+            if (!paintedThumb) {
+              const thumbExists = Boolean(state.thumbBlobs.get(pageNum));
+              if (highVelocityScrub || settled || slot.pendingSharpKey || thumbExists) {
+                // Fast scrub, or a sharp render / thumbnail decode is coming: label only, no draft
+                showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
+              } else if (!slot.draftPending) {
+                // 3) Scrolling at reading speed onto a never-seen page: quick low-res draft
+                renderDraftPass(paneId, pageNum, slot);
+              }
+            }
           }
-          slot.canvas.width = cachedEntry.width;
-          slot.canvas.height = cachedEntry.height;
-          const ctx = slot.canvas.getContext('2d', { alpha: false });
-          ctx.drawImage(cachedEntry.bitmap, 0, 0);
-          slot.renderTier = 'sharp';
-          slot.renderedZoom = pane.zoom;
-          removeDraftBadge(slot);
-        } else if (highVelocityScrub) {
-          // 2) Velocity-Gated Scroll Skipping: Skip intermediate page draws during >2.5 px/ms scrubbing
-          if (slot.renderTier === 'none') {
-            showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
-          }
-        } else if (slot.renderedZoom !== pane.zoom || slot.renderTier === 'none') {
-          // 3) Unconditional 0.4x Draft-First Pass so page paints in single-digit milliseconds
-          renderSlotPass(paneId, pageNum, slot, pane.zoom, 'draft');
         }
 
-        // 4) When settled, upgrade draft -> crisp HiDPI (deduplicated across panes) & mount TextLayer
+        // 4) When settled, render crisp HiDPI straight away (deduplicated across panes) & mount TextLayer.
+        // No draft first: for vector-heavy textbook pages a draft costs nearly as much as the sharp pass.
         if (settled) {
-          if (slot.renderTier !== 'sharp' || slot.renderedZoom !== pane.zoom) {
-            renderSlotPass(paneId, pageNum, slot, pane.zoom, 'sharp');
+          if (!(slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom)) {
+            renderSharpPass(paneId, pageNum, slot, pane.zoom);
           }
           if (!slot.textLayerMounted) {
             mountSlotTextLayer(paneId, pageNum, slot, pane.zoom);
@@ -1977,7 +2246,54 @@
       }
     }
 
+    function resolveFirstPaint() {
+      if (state.firstPaintResolve) {
+        state.firstPaintResolve();
+        state.firstPaintResolve = null;
+      }
+    }
+
+    function blitSharpEntry(slot, entry, zoom) {
+      // Invalidate any in-flight draft so it cannot overwrite the sharp image
+      slot.draftGen++;
+      slot.draftPending = false;
+      if (slot.renderTask) {
+        try { slot.renderTask.cancel(); } catch {}
+        slot.renderTask = null;
+      }
+      try {
+        slot.canvas.width = entry.width;
+        slot.canvas.height = entry.height;
+        const ctx = slot.canvas.getContext('2d', { alpha: false });
+        ctx.drawImage(entry.bitmap, 0, 0);
+      } catch {
+        // Bitmap was evicted (closed) between render and draw: leave tier unchanged so the
+        // next settled pass re-requests it.
+        return false;
+      }
+      slot.renderTier = 'sharp';
+      slot.renderedZoom = zoom;
+      removeDraftBadge(slot);
+      resolveFirstPaint();
+      return true;
+    }
+
+    // Measures a page's true size the first time it is touched (layout starts from page 1's size).
+    async function ensurePageMeasured(paneId, pageNum) {
+      if (state.pageMeasured[pageNum]) return;
+      const page = await state.pdfDoc.getPage(pageNum);
+      if (state.pageMeasured[pageNum]) return;
+      state.pageMeasured[pageNum] = 1;
+      const baseVp = page.getViewport({ scale: 1.0 });
+      if (Math.abs(baseVp.width - state.baseWidths[pageNum]) > 1 || Math.abs(baseVp.height - state.baseHeights[pageNum]) > 1) {
+        state.baseWidths[pageNum] = baseVp.width;
+        state.baseHeights[pageNum] = baseVp.height;
+        recomputePaneLayout(paneId);
+      }
+    }
+
     // Deduplicated HiDPI sharp renderer that produces an ImageBitmap shared across Left & Right panes
+    // (and with the idle prefetcher). Every sharp render also yields the page's thumbnail.
     function getOrRenderSharpBitmap(pageNum, zoom) {
       const cached = getCachedBitmap(pageNum, zoom);
       if (cached) return Promise.resolve(cached);
@@ -1987,11 +2303,11 @@
         return state.inflightSharpRenders.get(key);
       }
 
+      const pdfDoc = state.pdfDoc;
       const promise = (async () => {
         try {
-          const page = await state.pdfDoc.getPage(pageNum);
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const viewport = page.getViewport({ scale: zoom * dpr });
+          const page = await pdfDoc.getPage(pageNum);
+          const viewport = page.getViewport({ scale: zoom * getRenderDpr() });
 
           const offscreen = document.createElement('canvas');
           offscreen.width = Math.max(1, Math.floor(viewport.width));
@@ -2002,16 +2318,24 @@
 
           await page.render({ canvasContext: ctx, viewport }).promise;
 
-          if (typeof createImageBitmap === 'function') {
-            const bmp = await createImageBitmap(offscreen);
+          if (typeof createImageBitmap !== 'function' || state.pdfDoc !== pdfDoc) {
             offscreen.width = 0;
             offscreen.height = 0;
-            putCachedBitmap(pageNum, zoom, bmp);
-            return { bitmap: bmp, width: bmp.width, height: bmp.height };
+            return null;
           }
-          return null;
+          const bmp = await createImageBitmap(offscreen);
+          offscreen.width = 0;
+          offscreen.height = 0;
+          if (state.pdfDoc !== pdfDoc) {
+            bmp.close();
+            return null;
+          }
+          captureThumbnail(pageNum, bmp);
+          return putCachedBitmap(pageNum, zoom, bmp);
         } finally {
-          state.inflightSharpRenders.delete(key);
+          if (state.inflightSharpRenders.get(key) === promise) {
+            state.inflightSharpRenders.delete(key);
+          }
         }
       })();
 
@@ -2019,78 +2343,57 @@
       return promise;
     }
 
-    async function renderSlotPass(paneId, pageNum, slot, zoom, tier) {
-      if (slot.renderTask) {
-        try { slot.renderTask.cancel(); } catch {}
-        slot.renderTask = null;
-      }
-
-      slot.renderTier = tier;
-      slot.renderedZoom = zoom;
-
-      if (tier === 'draft') {
-        showDraftBadge(slot, '0.4x preview');
-        try {
-          const page = await state.pdfDoc.getPage(pageNum);
-          if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
-
-          const baseVp = page.getViewport({ scale: 1.0 });
-          if (!state.pageMeasured[pageNum]) {
-            state.pageMeasured[pageNum] = 1;
-            if (Math.abs(baseVp.width - state.baseWidths[pageNum]) > 1 || Math.abs(baseVp.height - state.baseHeights[pageNum]) > 1) {
-              state.baseWidths[pageNum] = baseVp.width;
-              state.baseHeights[pageNum] = baseVp.height;
-              recomputePaneLayout(paneId);
-            }
-          }
-
-          const viewport = page.getViewport({ scale: DRAFT_SCALE });
-          const canvas = slot.canvas;
-          canvas.width = Math.max(1, Math.floor(viewport.width));
-          canvas.height = Math.max(1, Math.floor(viewport.height));
-
-          const ctx = canvas.getContext('2d', { alpha: false });
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-          const renderTask = page.render({ canvasContext: ctx, viewport });
-          slot.renderTask = renderTask;
-          await renderTask.promise;
-          slot.renderTask = null;
-        } catch (err) {
-          if (err?.name !== 'RenderingCancelledException') {
-            console.warn(`Draft render error p.${pageNum}:`, err);
-          }
-        }
-        return;
-      }
-
-      // Tier === 'sharp': Use deduplicated GPU ImageBitmap renderer
+    async function renderDraftPass(paneId, pageNum, slot) {
+      const gen = ++slot.draftGen;
+      slot.draftPending = true;
+      showDraftBadge(slot, '0.4x preview');
       try {
-        const entry = await getOrRenderSharpBitmap(pageNum, zoom);
-        if (!entry || !state.panes[paneId].mountedSlots.has(pageNum)) return;
+        const page = await state.pdfDoc.getPage(pageNum);
+        await ensurePageMeasured(paneId, pageNum);
+        // Abort if unmounted, superseded, or something better already painted
+        if (gen !== slot.draftGen || !slot.el.isConnected || slot.renderTier !== 'none') return;
 
-        // Ensure lazy page dimensions are updated
-        if (!state.pageMeasured[pageNum]) {
-          const page = await state.pdfDoc.getPage(pageNum);
-          const baseVp = page.getViewport({ scale: 1.0 });
-          state.pageMeasured[pageNum] = 1;
-          if (Math.abs(baseVp.width - state.baseWidths[pageNum]) > 1 || Math.abs(baseVp.height - state.baseHeights[pageNum]) > 1) {
-            state.baseWidths[pageNum] = baseVp.width;
-            state.baseHeights[pageNum] = baseVp.height;
-            recomputePaneLayout(paneId);
-          }
-        }
+        const viewport = page.getViewport({ scale: DRAFT_SCALE });
+        const canvas = slot.canvas;
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        slot.canvas.width = entry.width;
-        slot.canvas.height = entry.height;
-        const ctx = slot.canvas.getContext('2d', { alpha: false });
-        ctx.drawImage(entry.bitmap, 0, 0);
-        slot.renderTier = 'sharp';
-        slot.renderedZoom = zoom;
-        removeDraftBadge(slot);
+        slot.renderTier = 'draft';
+        slot.renderedZoom = state.panes[paneId].zoom;
+        const renderTask = page.render({ canvasContext: ctx, viewport });
+        slot.renderTask = renderTask;
+        await renderTask.promise;
+        if (slot.renderTask === renderTask) slot.renderTask = null;
       } catch (err) {
-        console.warn(`Sharp render error p.${pageNum}:`, err);
+        if (err?.name !== 'RenderingCancelledException') {
+          console.warn(`Draft render error p.${pageNum}:`, err);
+        }
+      } finally {
+        if (gen === slot.draftGen) slot.draftPending = false;
+      }
+    }
+
+    async function renderSharpPass(paneId, pageNum, slot, zoom) {
+      const key = getBitmapCacheKey(pageNum, zoom);
+      if (slot.pendingSharpKey === key) return;
+      slot.pendingSharpKey = key;
+      if (slot.renderTier === 'none') showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
+      try {
+        // Measure before rendering so the bitmap is drawn synchronously once it arrives
+        // (no await between cache insert and draw, so it cannot be evicted in between).
+        await ensurePageMeasured(paneId, pageNum);
+        const entry = await getOrRenderSharpBitmap(pageNum, zoom);
+        if (!entry || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
+        blitSharpEntry(slot, entry, zoom);
+      } catch (err) {
+        if (err?.name !== 'RenderingCancelledException') {
+          console.warn(`Sharp render error p.${pageNum}:`, err);
+        }
+      } finally {
+        if (slot.pendingSharpKey === key) slot.pendingSharpKey = null;
       }
     }
 
@@ -2115,36 +2418,88 @@
       } catch {}
     }
 
-    // Idle Neighbor Pre-Rendering (warms currentPage + 1 and currentPage - 1 in ImageBitmap cache)
-    let idlePrerenderScheduled = false;
+    // ==================== DIRECTION-AWARE IDLE PREFETCH ====================
+    // After scrolling settles, pre-renders sharp bitmaps for the pages just beyond the mounted
+    // window: PREFETCH_AHEAD in the direction of travel, PREFETCH_BEHIND the other way. One page
+    // per idle slice; stops the moment either pane scrolls again. Bounded by the cache budget so
+    // prefetching never evicts the pages on screen.
+    const runWhenIdle = window.requestIdleCallback
+      ? (cb) => window.requestIdleCallback(cb, { timeout: 500 })
+      : (cb) => setTimeout(cb, 120);
+
+    function activePaneIds() {
+      return state.viewMode === 'single' ? ['left'] : ['left', 'right'];
+    }
+
+    function anyPaneScrolling() {
+      return activePaneIds().some((id) => state.panes[id].isScrolling);
+    }
+
+    function getVisiblePageRange(paneId) {
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const top = container.scrollTop;
+      return {
+        first: findPageAtScrollY(paneId, Math.max(0, top)),
+        last: findPageAtScrollY(paneId, top + container.clientHeight),
+      };
+    }
+
+    function buildPrefetchQueue() {
+      const ahead = [];
+      const behind = [];
+      const seen = new Set();
+      let visibleBytes = 0;
+      let perPageBytes = 0;
+
+      for (const paneId of activePaneIds()) {
+        const pane = state.panes[paneId];
+        if (!pane.cumulativeTops) continue;
+        const { first, last } = getVisiblePageRange(paneId);
+        for (let p = Math.max(1, first - OVERSCAN); p <= Math.min(state.totalPages, last + OVERSCAN); p++) {
+          visibleBytes += estimatePageBitmapBytes(p, pane.zoom);
+        }
+        perPageBytes = Math.max(perPageBytes, estimatePageBitmapBytes(pane.currentPage, pane.zoom));
+
+        const fwdStart = last + OVERSCAN + 1;
+        const backStart = first - OVERSCAN - 1;
+        const [aheadStart, behindStart] = pane.scrollDir >= 0 ? [fwdStart, backStart] : [backStart, fwdStart];
+        const step = pane.scrollDir >= 0 ? 1 : -1;
+        for (let i = 0; i < PREFETCH_AHEAD; i++) ahead.push({ pageNum: aheadStart + step * i, zoom: pane.zoom });
+        for (let i = 0; i < PREFETCH_BEHIND; i++) behind.push({ pageNum: behindStart - step * i, zoom: pane.zoom });
+      }
+
+      // Room left in the cache once the mounted pages are accounted for
+      const room = perPageBytes > 0 ? Math.floor((BITMAP_CACHE_BUDGET_BYTES - visibleBytes) / perPageBytes) : 0;
+      const queue = [];
+      for (const item of [...ahead, ...behind]) {
+        if (queue.length >= room) break;
+        if (item.pageNum < 1 || item.pageNum > state.totalPages) continue;
+        const key = getBitmapCacheKey(item.pageNum, item.zoom);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        queue.push(item);
+      }
+      return queue;
+    }
+
+    let prefetchRunId = 0;
     function scheduleIdleNeighborPrerender() {
-      if (idlePrerenderScheduled || !state.pdfDoc) return;
-      idlePrerenderScheduled = true;
+      if (!state.pdfDoc) return;
+      const runId = ++prefetchRunId; // a newer settle supersedes any running prefetch loop
+      const pdfDoc = state.pdfDoc;
+      const stillValid = () => runId === prefetchRunId && state.pdfDoc === pdfDoc && !anyPaneScrolling();
 
-      const schedule = window.requestIdleCallback
-        ? (cb) => window.requestIdleCallback(cb, { timeout: 450 })
-        : (cb) => setTimeout(cb, 200);
-
-      schedule(async () => {
-        idlePrerenderScheduled = false;
-        if (!state.pdfDoc) return;
-
-        const candidates = [];
-        ['left', 'right'].forEach((paneId) => {
-          if (paneId === 'right' && state.viewMode === 'single') return;
-          const pane = state.panes[paneId];
-          if (pane.isScrolling) return;
-          const p = pane.currentPage;
-          if (p + 1 <= state.totalPages) candidates.push({ pageNum: p + 1, zoom: pane.zoom });
-          if (p - 1 >= 1) candidates.push({ pageNum: p - 1, zoom: pane.zoom });
-        });
-
-        for (const item of candidates) {
-          if (getCachedBitmap(item.pageNum, item.zoom)) continue;
+      runWhenIdle(async () => {
+        if (!stillValid()) return;
+        const queue = buildPrefetchQueue();
+        for (const item of queue) {
+          if (!stillValid()) return;
+          // has() rather than getCachedBitmap(): checking must not refresh LRU order
+          if (state.bitmapCache.has(getBitmapCacheKey(item.pageNum, item.zoom))) continue;
           try {
             await getOrRenderSharpBitmap(item.pageNum, item.zoom);
           } catch {}
-          break;
+          await new Promise((resolve) => runWhenIdle(resolve));
         }
       });
     }
@@ -2157,8 +2512,9 @@
 
       if (pane.lastScrollTime > 0) {
         const dt = Math.max(1, now - pane.lastScrollTime);
-        const dy = Math.abs(currentTop - pane.lastScrollTop);
-        pane.scrollVelocity = dy / dt;
+        const delta = currentTop - pane.lastScrollTop;
+        pane.scrollVelocity = Math.abs(delta) / dt;
+        if (Math.abs(delta) > 2) pane.scrollDir = delta > 0 ? 1 : -1;
       }
       pane.lastScrollTop = currentTop;
       pane.lastScrollTime = now;
@@ -2205,7 +2561,11 @@
       const targetTop = Math.max(0, pane.cumulativeTops[clamped] - PAGE_GAP);
       container.scrollTo({ top: targetTop, behavior });
 
-      updateVirtualizedPane(paneId, false);
+      // Instant jumps land immediately: go straight to sharp rendering (no draft pass).
+      // Smooth jumps animate through intermediate pages, so treat them as scrolling.
+      const instant = behavior !== 'smooth';
+      updateVirtualizedPane(paneId, instant);
+      if (instant) return;
       clearTimeout(pane.scrollIdleTimer);
       pane.scrollIdleTimer = setTimeout(() => {
         pane.isScrolling = false;
@@ -2240,60 +2600,18 @@
       scheduleSaveStudyData();
     }
 
-    // ==================== 3. OFF-THREAD WEB WORKER FULL-TEXT SEARCH ====================
-    function createSearchIndexerWorker() {
-      const workerCode = `
-        importScripts('${PDFJS_CDN_BASE}/pdf.min.js');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = '${PDFJS_CDN_BASE}/pdf.worker.min.js';
+    // ==================== 3. IDLE-TIME FULL-TEXT SEARCH INDEXER ====================
+    // Text extraction already runs in pdf.js's own worker thread; the main thread only joins strings.
+    // So the indexer reuses the already-open document instead of parsing the PDF a second time in a
+    // separate worker. It waits for the first sharp page to paint, then pulls text in small batches
+    // during idle time, pausing whenever the reader scrolls or a visible page is rendering, so it
+    // never competes with what is on screen.
+    const INDEX_BATCH_SIZE = 4;
+    const INDEX_FIRST_PAINT_TIMEOUT_MS = 2500;
+    const INDEX_BUSY_RETRY_MS = 300;
+    const INDEX_LIVE_SEARCH_THROTTLE_MS = 400;
 
-        let pdfDoc = null;
-        let cancelled = false;
-
-        self.onmessage = async (e) => {
-          const msg = e.data;
-          if (msg.type === 'cancel') {
-            cancelled = true;
-            return;
-          }
-          if (msg.type === 'start') {
-            cancelled = false;
-            try {
-              const loadingTask = pdfjsLib.getDocument({
-                url: msg.blobUrl,
-                rangeChunkSize: 65536,
-                disableAutoFetch: true,
-              });
-              pdfDoc = await loadingTask.promise;
-              const total = pdfDoc.numPages;
-
-              for (let p = 1; p <= total; p++) {
-                if (cancelled) return;
-                try {
-                  const page = await pdfDoc.getPage(p);
-                  const tc = await page.getTextContent();
-                  const text = tc.items.map((it) => it.str).join(' ');
-                  self.postMessage({ type: 'page', page: p, text, total });
-                } catch {
-                  self.postMessage({ type: 'page', page: p, text: '', total });
-                }
-              }
-              if (!cancelled) {
-                self.postMessage({ type: 'done', total });
-              }
-            } catch (err) {
-              self.postMessage({ type: 'error', message: String(err) });
-            }
-          }
-        };
-      `;
-      const workerBlob = new Blob([workerCode], { type: 'application/javascript' });
-      const workerUrl = URL.createObjectURL(workerBlob);
-      const worker = new Worker(workerUrl);
-      URL.revokeObjectURL(workerUrl);
-      return worker;
-    }
-
-    async function initFullTextSearchIndex(blobUrl) {
+    async function initFullTextSearchIndex() {
       const sessionId = ++state.search.indexerSessionId;
       state.search.pageTexts = new Array(state.totalPages + 1).fill('');
       state.search.indexedFlags = new Uint8Array(state.totalPages + 1);
@@ -2315,94 +2633,71 @@
       state.search.indexerRunning = true;
       updateIndexStatusPill(false);
 
-      try {
-        const worker = createSearchIndexerWorker();
-        state.search.worker = worker;
-
-        let liveSearchThrottle = null;
-        worker.onmessage = (e) => {
-          if (sessionId !== state.search.indexerSessionId) {
-            worker.terminate();
-            return;
-          }
-          const msg = e.data;
-          if (msg.type === 'page') {
-            state.search.pageTexts[msg.page] = msg.text;
-            state.search.indexedFlags[msg.page] = 1;
-            state.search.indexedCount++;
-
-            if (state.search.indexedCount % 10 === 0 || state.search.indexedCount === state.totalPages) {
-              updateIndexStatusPill(state.search.indexedCount >= state.totalPages);
-            }
-            if (state.search.query && !liveSearchThrottle) {
-              liveSearchThrottle = setTimeout(() => {
-                liveSearchThrottle = null;
-                executeSearch(false);
-              }, 160);
-            }
-          } else if (msg.type === 'done') {
-            state.search.indexerRunning = false;
-            updateIndexStatusPill(true);
-            idbPut('textIndex', state.fileKey, state.search.pageTexts);
-            if (state.search.query) executeSearch(false);
-            worker.terminate();
-            state.search.worker = null;
-          } else if (msg.type === 'error') {
-            worker.terminate();
-            state.search.worker = null;
-            runFallbackIdleIndexer(sessionId);
-          }
-        };
-
-        worker.onerror = () => {
-          worker.terminate();
-          state.search.worker = null;
-          runFallbackIdleIndexer(sessionId);
-        };
-
-        worker.postMessage({ type: 'start', blobUrl });
-      } catch {
-        runFallbackIdleIndexer(sessionId);
-      }
+      // Defer until the first page is on screen (or a timeout, e.g. a blank first page)
+      await Promise.race([
+        state.firstPaintPromise,
+        new Promise((resolve) => setTimeout(resolve, INDEX_FIRST_PAINT_TIMEOUT_MS)),
+      ]);
+      if (sessionId !== state.search.indexerSessionId) return;
+      runIdleIndexer(sessionId);
     }
 
-    function runFallbackIdleIndexer(sessionId) {
-      const scheduleIdle = window.requestIdleCallback
-        ? (cb) => window.requestIdleCallback(cb, { timeout: 120 })
-        : (cb) => setTimeout(cb, 20);
+    function isRenderingBusy() {
+      return anyPaneScrolling() || state.inflightSharpRenders.size > 0;
+    }
 
+    function runIdleIndexer(sessionId) {
+      const pdfDoc = state.pdfDoc;
+      const alive = () => sessionId === state.search.indexerSessionId && state.pdfDoc === pdfDoc;
       let cursor = 1;
-      const processSlice = () => {
-        if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
-        scheduleIdle(async () => {
-          if (sessionId !== state.search.indexerSessionId || !state.pdfDoc) return;
+      let lastLiveSearch = 0;
+
+      const step = () => {
+        if (!alive()) return;
+        if (isRenderingBusy()) {
+          setTimeout(step, INDEX_BUSY_RETRY_MS);
+          return;
+        }
+        runWhenIdle(async () => {
+          if (!alive()) return;
           const batch = [];
-          while (batch.length < 8 && cursor <= state.totalPages) {
+          while (batch.length < INDEX_BATCH_SIZE && cursor <= state.totalPages) {
             if (!state.search.indexedFlags[cursor]) batch.push(cursor);
             cursor++;
           }
           await Promise.all(
             batch.map(async (p) => {
+              let text = '';
               try {
-                const page = await state.pdfDoc.getPage(p);
+                const page = await pdfDoc.getPage(p);
                 const tc = await page.getTextContent();
-                state.search.pageTexts[p] = tc.items.map((it) => it.str).join(' ');
+                text = tc.items.map((it) => it.str).join(' ');
               } catch {}
+              if (!alive() || state.search.indexedFlags[p]) return;
+              state.search.pageTexts[p] = text;
               state.search.indexedFlags[p] = 1;
               state.search.indexedCount++;
             })
           );
-          updateIndexStatusPill(state.search.indexedCount >= state.totalPages);
-          if (state.search.query) executeSearch(false);
-          if (state.search.indexedCount < state.totalPages) {
-            processSlice();
+          if (!alive()) return;
+
+          const complete = state.search.indexedCount >= state.totalPages;
+          updateIndexStatusPill(complete);
+          const now = performance.now();
+          if (state.search.query && (complete || now - lastLiveSearch > INDEX_LIVE_SEARCH_THROTTLE_MS)) {
+            lastLiveSearch = now;
+            executeSearch(false);
+          }
+          if (!complete && cursor <= state.totalPages) {
+            step();
           } else {
             state.search.indexerRunning = false;
+            updateIndexStatusPill(true);
             idbPut('textIndex', state.fileKey, state.search.pageTexts);
           }
         });
       };
-      processSlice();
+      step();
     }
 
     function updateIndexStatusPill(isComplete) {
@@ -2422,8 +2717,8 @@
         searchBadge.classList.add('hidden');
       } else {
         dot.className = 'w-2 h-2 rounded-full bg-indigo-500 animate-pulse';
-        txt.textContent = `Worker ${state.search.indexedCount}/${state.totalPages}`;
-        searchBadge.textContent = `Worker ${state.search.indexedCount}/${state.totalPages}...`;
+        txt.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}`;
+        searchBadge.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}...`;
         searchBadge.classList.remove('hidden');
       }
     }
@@ -3278,7 +3573,8 @@
 
     // ==================== MULTI-BOOK SHELF MODAL ====================
     async function openBookshelfModal() {
-      const books = await idbGetAllValues('bookshelf');
+      const [books, blobKeys] = await Promise.all([idbGetAllValues('bookshelf'), idbGetAllKeys('pdfBlobs')]);
+      const storedBlobs = new Set(blobKeys);
       books.sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0));
 
       const listEl = document.getElementById('bookshelf-list');
@@ -3288,7 +3584,7 @@
         listEl.innerHTML = books
           .map((b) => {
             const isActive = b.fileKey === state.fileKey;
-            const hasBlob = Boolean(b.blob);
+            const hasBlob = storedBlobs.has(b.fileKey);
             return `
               <div class="p-3 rounded-xl border flex items-center justify-between gap-2 ${
                 isActive ? 'bg-indigo-500/10 border-indigo-500/40' : 'themed-subtle'
@@ -3325,17 +3621,28 @@
     }
 
     window.resumeBookFromShelf = async function (fileKey) {
-      const book = await idbGet('bookshelf', fileKey);
-      if (!book || !book.blob) {
+      const [book, blob] = await Promise.all([idbGet('bookshelf', fileKey), idbGet('pdfBlobs', fileKey)]);
+      if (!book || !blob) {
         showToast('Book file not cached locally; please open the PDF file.', 'warn');
         return;
       }
       document.getElementById('bookshelf-modal').classList.add('hidden');
-      await loadPdfBlob(book.blob, book.fileName, false);
+      await loadPdfBlob(blob, book.fileName, false);
     };
 
     window.removeBookFromShelf = async function (fileKey) {
-      await idbDelete('bookshelf', fileKey);
+      // Free the stored PDF bytes and derived caches; study data (notes, highlights) is kept
+      // so re-opening the same file later restores the user's work.
+      const prefix = `${fileKey}|`;
+      await Promise.all([
+        idbDelete('bookshelf', fileKey),
+        idbDelete('pdfBlobs', fileKey),
+        idbDelete('textIndex', fileKey),
+        idbDelete('outlineCache', fileKey),
+        idbDelete('thumbs', IDBKeyRange.bound(prefix, `${prefix}\uffff`)),
+      ]);
+      const recent = await idbGet('lastFile', 'recent');
+      if (recent && recent.fileKey === fileKey) await idbDelete('lastFile', 'recent');
       await refreshShelfBadge();
       openBookshelfModal();
     };
@@ -3910,12 +4217,18 @@
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
       initEventListeners();
+      // Don't lose batched thumbnail writes when the tab is hidden or closed
+      window.addEventListener('pagehide', flushThumbnailWrites);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushThumbnailWrites();
+      });
       await refreshShelfBadge();
 
       // Auto-restore last opened textbook from IndexedDB
       const recent = await idbGet('lastFile', 'recent');
-      if (recent && recent.blob) {
-        await loadPdfBlob(recent.blob, recent.fileName, false);
+      if (recent && recent.fileKey) {
+        const blob = await idbGet('pdfBlobs', recent.fileKey);
+        if (blob) await loadPdfBlob(blob, recent.fileName, false);
       }
     });
   </script>
