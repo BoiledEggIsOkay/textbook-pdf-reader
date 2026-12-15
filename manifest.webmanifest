@@ -1,0 +1,23 @@
+{
+  "name": "ScholarSplit Textbook Reader",
+  "short_name": "ScholarSplit",
+  "description": "Fast split-screen PDF reader for textbooks: problems and answers side by side, search, notes and review.",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "file_handlers": [
+    {
+      "action": "./index.html?launch=file",
+      "accept": { "application/pdf": [".pdf"] }
+    }
+  ],
+  "launch_handler": { "client_mode": "focus-existing" }
+}

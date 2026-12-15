@@ -3,37 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#4f46e5" />
+  <!-- Installable as a desktop/mobile app (own window, dock/taskbar icon, opens .pdf files) -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>ScholarSplit — Ultra-Fast Academic Textbook PDF Reader &amp; Active-Recall Workspace</title>
 
-  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <!-- Google Fonts: Inter & JetBrains Mono (non-blocking: text paints in the system font, then swaps) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet" media="print" onload="this.media='all'" />
 
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Precompiled Tailwind + only the Lucide icons this page uses. Rebuild both with tools/build.sh -->
+  <link rel="stylesheet" href="tailwind.css" />
+  <script src="icons.js" defer></script>
 
-  <!-- PDF.js v3.11.174 -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf_viewer.min.css" />
-
-  <!-- pdf-lib for generating rich multi-page sample textbook with outline & Roman page labels -->
-  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
-
+  <!-- PDF.js: fetched in parallel with page parsing (dynamic import does not block rendering).
+       The modern build relies on very recent JS built-ins; browsers without them get the legacy build. -->
   <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-        },
-      },
-    };
+    (function () {
+      const version = '6.5.438';
+      const cdn = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}`;
+      const forceLegacy = /[?&]pdfjs=legacy\b/.test(location.search);
+      const modern =
+        !forceLegacy &&
+        typeof Map.prototype.getOrInsertComputed === 'function' &&
+        typeof Math.sumPrecise === 'function' &&
+        typeof Uint8Array.fromBase64 === 'function' &&
+        typeof Promise.try === 'function' &&
+        typeof URL.parse === 'function' &&
+        typeof Set.prototype.union === 'function' &&
+        typeof globalThis.Iterator?.prototype?.toArray === 'function';
+      const base = `${cdn}/${modern ? 'build' : 'legacy/build'}`;
+      window.PDFJS_CONFIG = { version, cdn, base, legacy: !modern };
+      window.pdfjsReady = import(`${base}/pdf.min.mjs`).then((lib) => {
+        lib.GlobalWorkerOptions.workerSrc = `${base}/pdf.worker.min.mjs`;
+        // Rasterize pages in a separate renderer worker (OffscreenCanvas) instead of the main thread
+        lib.GlobalWorkerOptions.rendererSrc = `${base}/pdf.renderer.min.mjs`;
+        window.pdfjsLib = lib;
+        return lib;
+      });
+    })();
   </script>
 
   <style>
@@ -111,6 +124,12 @@
       font-variant-numeric: tabular-nums;
     }
 
+    /* One-finger pan stays native; two-finger pinch is handled by the app (pane zoom, not page zoom) */
+    #left-scroll-container,
+    #right-scroll-container {
+      touch-action: pan-x pan-y;
+    }
+
     /* Virtualized Page Slot with strict CSS containment for zero-recalc 60fps scrolling */
     .page-slot {
       position: absolute;
@@ -147,15 +166,79 @@
       backdrop-filter: blur(2px);
     }
 
-    /* PDF.js Text Layer (mounted on-demand when stationary) */
+    /* PDF.js v6 Text Layer (mounted on-demand when stationary). Minimal subset of pdf_viewer.css:
+       the TextLayer sizes itself from --total-scale-factor, which is set per slot to the pane zoom. */
     .page-slot .textLayer {
+      --scale-round-x: 1px;
+      --scale-round-y: 1px;
+      --min-font-size: 1;
+      --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+      --min-font-size-inv: calc(1 / var(--min-font-size));
+      color-scheme: only light;
       position: absolute;
+      text-align: initial;
       inset: 0;
+      overflow: clip;
       opacity: 0.28;
       line-height: 1;
+      letter-spacing: normal;
+      word-spacing: normal;
+      -webkit-text-size-adjust: none;
+      text-size-adjust: none;
+      forced-color-adjust: none;
+      transform-origin: 0 0;
+      caret-color: CanvasText;
       z-index: 2;
       pointer-events: auto;
       user-select: text;
+    }
+    .page-slot .textLayer :is(span, br) {
+      color: transparent;
+      position: absolute;
+      white-space: pre;
+      cursor: text;
+      transform-origin: 0% 0%;
+      user-select: text;
+    }
+    .page-slot .textLayer > :not(.markedContent),
+    .page-slot .textLayer .markedContent span:not(.markedContent) {
+      z-index: 1;
+      --font-height: 0;
+      font-size: calc(var(--text-scale-factor) * var(--font-height));
+      --scale-x: 1;
+      --rotate: 0deg;
+      transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+    }
+    .page-slot .textLayer .markedContent {
+      display: contents;
+    }
+    .page-slot .textLayer span[role="img"] {
+      user-select: none;
+      cursor: default;
+    }
+    .page-slot .textLayer br::selection {
+      background: transparent;
+    }
+    .page-slot .textLayer .endOfContent {
+      display: block;
+      position: absolute;
+      inset: 100% 0 0;
+      z-index: 0;
+      cursor: default;
+      user-select: none;
+    }
+    .page-slot .textLayer.selecting .endOfContent {
+      top: 0;
+    }
+
+    /* High-zoom detail overlay: sharp render of only the visible part of the page, positioned in
+       percentages so it stays aligned (stretched) while zooming until it is re-rendered. */
+    .page-slot canvas.detail-canvas {
+      position: absolute;
+      width: auto;
+      height: auto;
+      z-index: 1;
+      pointer-events: none;
     }
 
     .tool-mode-interactive .page-slot .textLayer {
@@ -946,9 +1029,8 @@
 
   <!-- ==================== APPLICATION ENGINE ==================== -->
   <script>
-    const PDFJS_VERSION = '3.11.174';
-    const PDFJS_CDN_BASE = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}`;
-    pdfjsLib.GlobalWorkerOptions.workerSrc = `${PDFJS_CDN_BASE}/pdf.worker.min.js`;
+    // pdfjsLib is loaded asynchronously by the loader in <head>; await window.pdfjsReady before use.
+    const PDF_LIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'; // sample book only
 
     const PAGE_GAP = 18;
     const OVERSCAN = 1;
@@ -971,6 +1053,18 @@
     const THUMB_DECODED_MAX = 48;         // Decoded thumbnail ImageBitmaps held in memory (~0.4 MB each)
     const THUMB_FLUSH_MS = 1500;          // Batch thumbnail writes to IndexedDB
 
+    // High-zoom detail rendering: the full-page bitmap is capped at this many device pixels; above
+    // it, the page gets a capped (slightly soft) base image plus a sharp overlay of only the
+    // visible region. A 260% page on a 2x display would otherwise be ~13 MP / 50 MB per page.
+    const FULL_PAGE_MAX_PIXELS = 5.5e6;
+    const DETAIL_MARGIN_PX = 128;         // CSS px rendered beyond the visible edge of the page
+
+    // Pinch / Ctrl+wheel zoom
+    const ZOOM_MIN = 0.4;
+    const ZOOM_MAX = 2.6;
+    const WHEEL_ZOOM_SPEED = 0.0075;      // zoom factor per wheel delta pixel (exponential)
+    const WHEEL_ZOOM_MAX_DELTA = 25;      // clamps mouse-wheel notches to a ~20% step
+
     const HIGHLIGHT_COLORS = {
       yellow: 'rgba(253, 224, 71, 0.45)',
       mint: 'rgba(110, 231, 183, 0.45)',
@@ -983,6 +1077,7 @@
      */
     const state = {
       pdfDoc: null,
+      pdfWorker: null,           // one pdf.js worker reused by every document (started at boot)
       activeBlobUrl: null,
       fileKey: null,
       fileName: '',
@@ -992,6 +1087,12 @@
       baseWidths: null,
       baseHeights: null,
       pageMeasured: null,
+      measuredCount: 0,
+      relayoutPending: false,
+      pageSizesSaved: false,
+
+      // Background thumbnail generator session (bumped to stop it)
+      bgThumbSessionId: 0,
 
       // Native PDF Metadata: Embedded Page Labels & Chapter Outline
       pageLabels: null,
@@ -1106,9 +1207,21 @@
       return Math.min(window.devicePixelRatio || 1, 2);
     }
 
+    // Device-pixel scale of the full-page "sharp" bitmap: zoom x DPR, capped by FULL_PAGE_MAX_PIXELS.
+    // Every zoom above the cap shares one base bitmap; pageNeedsDetail() then adds a visible-region overlay.
+    function getSharpScale(pageNum, zoom) {
+      const full = zoom * getRenderDpr();
+      const area = state.baseWidths[pageNum] * state.baseHeights[pageNum];
+      const capped = Math.sqrt(FULL_PAGE_MAX_PIXELS / Math.max(1, area));
+      return +Math.min(full, capped).toFixed(2);
+    }
+
+    function pageNeedsDetail(pageNum, zoom) {
+      return getSharpScale(pageNum, zoom) < +(zoom * getRenderDpr()).toFixed(2);
+    }
+
     function getBitmapCacheKey(pageNum, zoom) {
-      const effectiveScale = +(zoom * getRenderDpr()).toFixed(2);
-      return `${pageNum}_${effectiveScale}`;
+      return `${pageNum}_${getSharpScale(pageNum, zoom)}`;
     }
 
     function bitmapBytes(entry) {
@@ -1116,7 +1229,7 @@
     }
 
     function estimatePageBitmapBytes(pageNum, zoom) {
-      const s = zoom * getRenderDpr();
+      const s = getSharpScale(pageNum, zoom);
       return Math.ceil(state.baseWidths[pageNum] * s) * Math.ceil(state.baseHeights[pageNum] * s) * 4;
     }
 
@@ -1328,9 +1441,10 @@
 
     // ==================== INDEXEDDB MULTI-BOOK SHELF & CACHE ENGINE ====================
     const DB_NAME = 'ScholarSplitProDB';
-    const DB_VERSION = 2;
+    const DB_VERSION = 3;
     // v1 -> v2: PDF bytes move out of 'bookshelf' (now metadata only) into 'pdfBlobs', written
     // once per book. 'lastFile' becomes a { fileKey, fileName } pointer. 'thumbs' is new.
+    // v3: 'pageSizes' caches every page's dimensions so layout is exact (no jumps) on reopen.
 
     let dbPromise = null;
     function openDatabase() {
@@ -1340,7 +1454,7 @@
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
           const tx = e.target.transaction;
-          for (const name of ['studyData', 'textIndex', 'outlineCache', 'bookshelf', 'lastFile', 'pdfBlobs', 'thumbs']) {
+          for (const name of ['studyData', 'textIndex', 'outlineCache', 'bookshelf', 'lastFile', 'pdfBlobs', 'thumbs', 'pageSizes']) {
             if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
           }
           if (e.oldVersion >= 1 && e.oldVersion < 2) migrateV1Blobs(tx);
@@ -1535,7 +1649,27 @@
     }
 
     // ==================== BUILT-IN 6-PAGE SAMPLE TEXTBOOK GENERATOR (pdf-lib) ====================
+    // pdf-lib (~500 KB) is only needed for the sample book, so it is fetched on first use
+    let pdfLibPromise = null;
+    function loadPdfLib() {
+      if (window.PDFLib) return Promise.resolve(window.PDFLib);
+      if (!pdfLibPromise) {
+        pdfLibPromise = new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = PDF_LIB_URL;
+          script.onload = () => resolve(window.PDFLib);
+          script.onerror = () => {
+            pdfLibPromise = null;
+            reject(new Error('Failed to load pdf-lib'));
+          };
+          document.head.appendChild(script);
+        });
+      }
+      return pdfLibPromise;
+    }
+
     async function buildSampleTextbookBlob() {
+      const PDFLib = await loadPdfLib();
       const { PDFDocument, StandardFonts, rgb, PDFName, PDFArray, PDFNumber, PDFString } = PDFLib;
       const pdfDoc = await PDFDocument.create();
       const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -1753,12 +1887,94 @@
       return null;
     }
 
+    // ==================== SHARED PDF.JS WORKER ====================
+    // Started at boot (see bootstrap), so the ~1 MB worker script is fetched and compiled before the
+    // first book is opened, and reused across books instead of being re-created per document.
+    function getSharedPdfWorker(pdfjsLib) {
+      if (!state.pdfWorker || state.pdfWorker.destroyed) {
+        state.pdfWorker = new pdfjsLib.PDFWorker({ name: 'scholarsplit-pdf' });
+      }
+      return state.pdfWorker;
+    }
+
+    // ==================== PAGE SIZES & SCROLL-ANCHORED RELAYOUT ====================
+    // Layout starts from page 1's size for every page. Real sizes arrive as pages are touched (render,
+    // indexer, background thumbnails) or all at once from the 'pageSizes' cache. A size change moves
+    // every page below it, so relayouts are coalesced per frame and keep the page under the top of
+    // each viewport fixed: mixed-size books (fold-outs, landscape tables) no longer jump while reading.
+    function notePageSize(pageNum, page) {
+      if (state.pageMeasured[pageNum]) return;
+      state.pageMeasured[pageNum] = 1;
+      state.measuredCount++;
+      const vp = page.getViewport({ scale: 1.0 });
+      if (Math.abs(vp.width - state.baseWidths[pageNum]) > 1 || Math.abs(vp.height - state.baseHeights[pageNum]) > 1) {
+        state.baseWidths[pageNum] = vp.width;
+        state.baseHeights[pageNum] = vp.height;
+        scheduleAnchoredRelayout();
+      }
+      if (state.measuredCount >= state.totalPages && !state.pageSizesSaved) {
+        state.pageSizesSaved = true;
+        idbPut('pageSizes', state.fileKey, { w: Array.from(state.baseWidths), h: Array.from(state.baseHeights) });
+      }
+    }
+
+    function scheduleAnchoredRelayout() {
+      if (state.relayoutPending) return;
+      state.relayoutPending = true;
+      requestAnimationFrame(() => {
+        state.relayoutPending = false;
+        if (!state.pdfDoc) return;
+        relayoutPaneKeepingAnchor('left');
+        relayoutPaneKeepingAnchor('right');
+      });
+    }
+
+    function relayoutPaneKeepingAnchor(paneId) {
+      const pane = state.panes[paneId];
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const oldTops = pane.cumulativeTops;
+      if (!oldTops) {
+        recomputePaneLayout(paneId);
+        return;
+      }
+      const top = container.scrollTop;
+      const anchorPage = findPageAtScrollY(paneId, top);
+      const oldStride = oldTops[anchorPage + 1] - oldTops[anchorPage];
+      const frac = oldStride > 0 ? (top - oldTops[anchorPage]) / oldStride : 0;
+
+      recomputePaneLayout(paneId);
+
+      const newTops = pane.cumulativeTops;
+      const newTop = newTops[anchorPage] + frac * (newTops[anchorPage + 1] - newTops[anchorPage]);
+      if (Math.abs(newTop - top) > 0.5) {
+        pane.lastScrollTop = newTop; // not a user scroll: keep velocity tracking unaffected
+        container.scrollTop = newTop;
+      }
+      updateVirtualizedPane(paneId, !pane.isScrolling);
+    }
+
     // ==================== 1. STRICT ON-DEMAND STREAMING PDF LOADER ====================
     async function loadPdfBlob(fileOrBlob, fileName, isSample = false) {
       const t0 = performance.now();
       try {
         state.search.indexerSessionId++;
         state.search.indexerRunning = false;
+        state.bgThumbSessionId++;
+
+        // Release the previous document (its pages, fonts and renderer worker). The shared
+        // pdf.js worker passed in via `worker:` is not owned by the document and stays warm.
+        const pdfjsLib = await window.pdfjsReady;
+        if (state.pdfDoc) {
+          const oldDoc = state.pdfDoc;
+          state.pdfDoc = null;
+          // pdf.js 4+: documents are torn down through their loading task. Never let a teardown
+          // failure block opening the next book.
+          try {
+            Promise.resolve(oldDoc.loadingTask.destroy()).catch(() => {});
+          } catch (err) {
+            console.warn('Previous document cleanup failed:', err);
+          }
+        }
 
         resetThumbnails();
         clearBitmapCache();
@@ -1772,11 +1988,18 @@
         const blobUrl = URL.createObjectURL(fileOrBlob);
         state.activeBlobUrl = blobUrl;
 
+        const { cdn } = window.PDFJS_CONFIG;
         const loadingTask = pdfjsLib.getDocument({
           url: blobUrl,
+          worker: getSharedPdfWorker(pdfjsLib),
           rangeChunkSize: 65536,
           disableAutoFetch: true,
           disableStream: false,
+          // Resources for non-embedded fonts, CJK encodings, JPEG2000/JBIG2 images and ICC colour
+          cMapUrl: `${cdn}/cmaps/`,
+          standardFontDataUrl: `${cdn}/standard_fonts/`,
+          wasmUrl: `${cdn}/wasm/`,
+          iccUrl: `${cdn}/iccs/`,
         });
 
         const pdfDoc = await loadingTask.promise;
@@ -1800,12 +2023,22 @@
         state.baseWidths.fill(defaultW);
         state.baseHeights.fill(defaultH);
         state.pageMeasured[1] = 1;
+        state.measuredCount = 1;
+        state.pageSizesSaved = false;
 
-        // Restore study data and persisted page thumbnails from IndexedDB in parallel
-        const [savedStudy] = await Promise.all([
+        // Restore study data, cached page sizes and persisted thumbnails from IndexedDB in parallel
+        const [savedStudy, savedSizes] = await Promise.all([
           idbGet('studyData', state.fileKey),
+          idbGet('pageSizes', state.fileKey),
           loadThumbnailsForBook(state.fileKey),
         ]);
+        if (savedSizes && savedSizes.w?.length === state.totalPages + 1 && savedSizes.h?.length === state.totalPages + 1) {
+          state.baseWidths.set(savedSizes.w);
+          state.baseHeights.set(savedSizes.h);
+          state.pageMeasured.fill(1);
+          state.measuredCount = state.totalPages;
+          state.pageSizesSaved = true;
+        }
         if (savedStudy) {
           state.studyData = {
             pageOffset: savedStudy.pageOffset || 1,
@@ -1899,7 +2132,8 @@
         // Persist book to IndexedDB Bookshelf
         saveBookToShelf(state.fileKey, fileName, state.totalPages, fileOrBlob);
 
-        // Full-text search index: loads from cache, or builds during idle time after first paint
+        // Full-text search index: loads from cache, or builds during idle time after first paint.
+        // When it finishes, background thumbnail generation for the whole book takes over.
         initFullTextSearchIndex();
       } catch (err) {
         console.error('PDF load failed:', err);
@@ -2070,6 +2304,7 @@
         if (slot.renderTask) {
           try { slot.renderTask.cancel(); } catch {}
         }
+        removeDetail(slot);
         if (slot.canvas) {
           slot.canvas.width = 0;
           slot.canvas.height = 0;
@@ -2119,6 +2354,7 @@
           if (slot.renderTask) {
             try { slot.renderTask.cancel(); } catch {}
           }
+          removeDetail(slot);
           if (slot.canvas) {
             slot.canvas.width = 0;
             slot.canvas.height = 0;
@@ -2176,6 +2412,9 @@
             draftGen: 0,            // bumped to invalidate an in-flight draft
             draftPending: false,
             pendingSharpKey: null,  // bitmap cache key of the sharp render in flight for this slot
+            detail: null,           // high-zoom overlay: { canvas, zoom, x, y, w, h } in page CSS px
+            detailTask: null,
+            detailGen: 0,
             textLayerMounted: false,
           };
           pane.mountedSlots.set(pageNum, slot);
@@ -2217,6 +2456,11 @@
         if (settled) {
           if (!(slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom)) {
             renderSharpPass(paneId, pageNum, slot, pane.zoom);
+          }
+          if (pageNeedsDetail(pageNum, pane.zoom)) {
+            renderDetailPass(paneId, pageNum, slot, pane.zoom);
+          } else if (slot.detail || slot.detailTask) {
+            removeDetail(slot);
           }
           if (!slot.textLayerMounted) {
             mountSlotTextLayer(paneId, pageNum, slot, pane.zoom);
@@ -2279,17 +2523,10 @@
     }
 
     // Measures a page's true size the first time it is touched (layout starts from page 1's size).
-    async function ensurePageMeasured(paneId, pageNum) {
+    async function ensurePageMeasured(pageNum) {
       if (state.pageMeasured[pageNum]) return;
       const page = await state.pdfDoc.getPage(pageNum);
-      if (state.pageMeasured[pageNum]) return;
-      state.pageMeasured[pageNum] = 1;
-      const baseVp = page.getViewport({ scale: 1.0 });
-      if (Math.abs(baseVp.width - state.baseWidths[pageNum]) > 1 || Math.abs(baseVp.height - state.baseHeights[pageNum]) > 1) {
-        state.baseWidths[pageNum] = baseVp.width;
-        state.baseHeights[pageNum] = baseVp.height;
-        recomputePaneLayout(paneId);
-      }
+      notePageSize(pageNum, page);
     }
 
     // Deduplicated HiDPI sharp renderer that produces an ImageBitmap shared across Left & Right panes
@@ -2307,16 +2544,15 @@
       const promise = (async () => {
         try {
           const page = await pdfDoc.getPage(pageNum);
-          const viewport = page.getViewport({ scale: zoom * getRenderDpr() });
+          notePageSize(pageNum, page);
+          const viewport = page.getViewport({ scale: getSharpScale(pageNum, zoom) });
 
           const offscreen = document.createElement('canvas');
           offscreen.width = Math.max(1, Math.floor(viewport.width));
           offscreen.height = Math.max(1, Math.floor(viewport.height));
-          const ctx = offscreen.getContext('2d', { alpha: false });
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, offscreen.width, offscreen.height);
 
-          await page.render({ canvasContext: ctx, viewport }).promise;
+          // Passing `canvas` (not a context) lets pdf.js rasterize in its renderer worker
+          await page.render({ canvas: offscreen, viewport, background: '#ffffff' }).promise;
 
           if (typeof createImageBitmap !== 'function' || state.pdfDoc !== pdfDoc) {
             offscreen.width = 0;
@@ -2349,7 +2585,7 @@
       showDraftBadge(slot, '0.4x preview');
       try {
         const page = await state.pdfDoc.getPage(pageNum);
-        await ensurePageMeasured(paneId, pageNum);
+        await ensurePageMeasured(pageNum);
         // Abort if unmounted, superseded, or something better already painted
         if (gen !== slot.draftGen || !slot.el.isConnected || slot.renderTier !== 'none') return;
 
@@ -2357,13 +2593,10 @@
         const canvas = slot.canvas;
         canvas.width = Math.max(1, Math.floor(viewport.width));
         canvas.height = Math.max(1, Math.floor(viewport.height));
-        const ctx = canvas.getContext('2d', { alpha: false });
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         slot.renderTier = 'draft';
         slot.renderedZoom = state.panes[paneId].zoom;
-        const renderTask = page.render({ canvasContext: ctx, viewport });
+        const renderTask = page.render({ canvas, viewport, background: '#ffffff' });
         slot.renderTask = renderTask;
         await renderTask.promise;
         if (slot.renderTask === renderTask) slot.renderTask = null;
@@ -2384,7 +2617,7 @@
       try {
         // Measure before rendering so the bitmap is drawn synchronously once it arrives
         // (no await between cache insert and draw, so it cannot be evicted in between).
-        await ensurePageMeasured(paneId, pageNum);
+        await ensurePageMeasured(pageNum);
         const entry = await getOrRenderSharpBitmap(pageNum, zoom);
         if (!entry || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
         blitSharpEntry(slot, entry, zoom);
@@ -2397,25 +2630,116 @@
       }
     }
 
+    // ==================== HIGH-ZOOM VISIBLE-REGION DETAIL RENDERING ====================
+    // Renders only the part of the page inside the viewport (+ DETAIL_MARGIN_PX) at full zoom x DPR,
+    // over the capped full-page base image. Re-rendered when scrolling settles outside the covered
+    // area or the zoom changes; positioned in % so it stays aligned while a zoom gesture stretches it.
+    function removeDetail(slot) {
+      slot.detailGen++;
+      if (slot.detailTask) {
+        try { slot.detailTask.cancel(); } catch {}
+        slot.detailTask = null;
+      }
+      if (slot.detail) {
+        slot.detail.canvas.remove();
+        slot.detail.canvas.width = 0;
+        slot.detail.canvas.height = 0;
+        slot.detail = null;
+      }
+    }
+
+    async function renderDetailPass(paneId, pageNum, slot, zoom) {
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const cRect = container.getBoundingClientRect();
+      const sRect = slot.el.getBoundingClientRect();
+      const pageW = sRect.width;
+      const pageH = sRect.height;
+      // Visible part of the page, in page-local CSS px
+      const vx0 = Math.max(cRect.left, sRect.left) - sRect.left;
+      const vy0 = Math.max(cRect.top, sRect.top) - sRect.top;
+      const vx1 = Math.min(cRect.right, sRect.right) - sRect.left;
+      const vy1 = Math.min(cRect.bottom, sRect.bottom) - sRect.top;
+      if (vx1 <= vx0 || vy1 <= vy0 || pageW <= 0 || pageH <= 0) {
+        removeDetail(slot);
+        return;
+      }
+      const d = slot.detail;
+      if (d && d.zoom === zoom && d.x <= vx0 && d.y <= vy0 && d.x + d.w >= vx1 && d.y + d.h >= vy1) return;
+      // Same region already rendering at this zoom
+      if (slot.detailTask && slot.detailPendingZoom === zoom &&
+          slot.detailPendingRect.x <= vx0 && slot.detailPendingRect.y <= vy0 &&
+          slot.detailPendingRect.x + slot.detailPendingRect.w >= vx1 && slot.detailPendingRect.y + slot.detailPendingRect.h >= vy1) return;
+
+      const x = Math.max(0, Math.floor(vx0 - DETAIL_MARGIN_PX));
+      const y = Math.max(0, Math.floor(vy0 - DETAIL_MARGIN_PX));
+      const w = Math.min(pageW, Math.ceil(vx1 + DETAIL_MARGIN_PX)) - x;
+      const h = Math.min(pageH, Math.ceil(vy1 + DETAIL_MARGIN_PX)) - y;
+      const dpr = getRenderDpr();
+
+      const gen = ++slot.detailGen;
+      if (slot.detailTask) {
+        try { slot.detailTask.cancel(); } catch {}
+        slot.detailTask = null;
+      }
+      const pdfDoc = state.pdfDoc;
+      let canvas = null;
+      try {
+        const page = await pdfDoc.getPage(pageNum);
+        if (gen !== slot.detailGen || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
+        // Scale from the slot's real CSS width so the overlay matches the base image exactly
+        const scale = (pageW / state.baseWidths[pageNum]) * dpr;
+        const viewport = page.getViewport({ scale, offsetX: -x * dpr, offsetY: -y * dpr });
+        canvas = document.createElement('canvas');
+        canvas.className = 'detail-canvas';
+        canvas.width = Math.max(1, Math.round(w * dpr));
+        canvas.height = Math.max(1, Math.round(h * dpr));
+        const task = page.render({ canvas, viewport, background: '#ffffff' });
+        slot.detailTask = task;
+        slot.detailPendingZoom = zoom;
+        slot.detailPendingRect = { x, y, w, h };
+        await task.promise;
+        if (slot.detailTask === task) slot.detailTask = null;
+        if (gen !== slot.detailGen || !slot.el.isConnected) {
+          canvas.width = 0;
+          return;
+        }
+        canvas.style.left = `${(x / pageW) * 100}%`;
+        canvas.style.top = `${(y / pageH) * 100}%`;
+        canvas.style.width = `${(w / pageW) * 100}%`;
+        canvas.style.height = `${(h / pageH) * 100}%`;
+        if (slot.detail) {
+          slot.detail.canvas.remove();
+          slot.detail.canvas.width = 0;
+        }
+        slot.el.insertBefore(canvas, slot.textLayer);
+        slot.detail = { canvas, zoom, x, y, w, h };
+      } catch (err) {
+        if (canvas) canvas.width = 0;
+        if (err?.name !== 'RenderingCancelledException' && pdfDoc === state.pdfDoc) {
+          console.warn(`Detail render error p.${pageNum}:`, err);
+        }
+      }
+    }
+
     // On-Demand Text Layer Mounting (only when stationary)
     async function mountSlotTextLayer(paneId, pageNum, slot, zoom) {
       if (slot.textLayerMounted) return;
       slot.textLayerMounted = true;
+      const pdfDoc = state.pdfDoc;
       try {
-        const page = await state.pdfDoc.getPage(pageNum);
+        const page = await pdfDoc.getPage(pageNum);
         if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
         const viewport = page.getViewport({ scale: zoom });
-        slot.textLayer.innerHTML = '';
-        slot.textLayer.style.setProperty('--scale-factor', zoom);
         const textContent = await page.getTextContent();
-        if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
-        await pdfjsLib.renderTextLayer({
-          textContentSource: textContent,
-          container: slot.textLayer,
-          viewport,
-          textDivs: [],
-        }).promise;
-      } catch {}
+        if (!slot.el.isConnected || state.panes[paneId].zoom !== zoom || !slot.textLayerMounted) return;
+        slot.textLayer.innerHTML = '';
+        slot.textLayer.style.setProperty('--total-scale-factor', zoom);
+        const textLayer = new pdfjsLib.TextLayer({ textContentSource: textContent, container: slot.textLayer, viewport });
+        await textLayer.render();
+      } catch (err) {
+        // Errors from a document that has since been closed are expected; report the rest
+        if (pdfDoc === state.pdfDoc) console.warn(`Text layer error p.${pageNum}:`, err);
+      }
     }
 
     // ==================== DIRECTION-AWARE IDLE PREFETCH ====================
@@ -2573,31 +2897,133 @@
       }, 120);
     }
 
-    function setPaneZoom(paneId, newZoom, propagateSync = true) {
+    // Zooms a pane keeping the document point under `anchor` ({x, y} in container px; default: the
+    // viewport centre) fixed on screen. Already-painted pages stay up, CSS-stretched, until the
+    // settled pass re-renders them sharp, so this is cheap enough to call every frame of a pinch.
+    function setPaneZoom(paneId, newZoom, propagateSync = true, anchor = null) {
       if (!state.pdfDoc) return;
-      const clampedZoom = Math.max(0.4, Math.min(2.6, +newZoom.toFixed(2)));
-      const applyZoom = (id) => {
+      const clampedZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, +newZoom.toFixed(2)));
+      const applyZoom = (id, anchorPt) => {
         const pane = state.panes[id];
-        const anchorPage = pane.currentPage;
+        const oldZoom = pane.zoom;
+        if (clampedZoom === oldZoom || !pane.cumulativeTops) return;
+        const container = document.getElementById(`${id}-scroll-container`);
+        const spacer = document.getElementById(`${id}-virtual-spacer`);
+        const ax = anchorPt ? anchorPt.x : container.clientWidth / 2;
+        const ay = anchorPt ? anchorPt.y : container.clientHeight / 2;
+
+        // Anchor as (page, fraction of that page's height) and offset from the page column centre
+        const docY = container.scrollTop + ay;
+        const anchorPage = findPageAtScrollY(id, docY);
+        const fracY = (docY - pane.cumulativeTops[anchorPage]) / (state.baseHeights[anchorPage] * oldZoom);
+        const oldCentreX = Math.max(spacer.offsetWidth, container.clientWidth) / 2;
+        const relX = (container.scrollLeft + ax - oldCentreX) / oldZoom;
+
         pane.zoom = clampedZoom;
         for (const [, slot] of pane.mountedSlots.entries()) {
           slot.textLayerMounted = false;
           slot.textLayer.innerHTML = '';
         }
         recomputePaneLayout(id);
-        const container = document.getElementById(`${id}-scroll-container`);
-        container.scrollTop = Math.max(0, pane.cumulativeTops[anchorPage] - PAGE_GAP);
+
+        const newDocY = pane.cumulativeTops[anchorPage] + fracY * state.baseHeights[anchorPage] * clampedZoom;
+        const newCentreX = Math.max(spacer.offsetWidth, container.clientWidth) / 2;
+        container.scrollTop = Math.max(0, newDocY - ay);
+        container.scrollLeft = Math.max(0, newCentreX + relX * clampedZoom - ax);
+        // Programmatic scroll: don't let it register as a fast user scrub
+        pane.lastScrollTop = container.scrollTop;
+        pane.lastScrollTime = performance.now();
+        pane.isScrolling = true;
+
         updateVirtualizedPane(id, false);
         clearTimeout(pane.scrollIdleTimer);
-        pane.scrollIdleTimer = setTimeout(() => updateVirtualizedPane(id, true), 120);
+        pane.scrollIdleTimer = setTimeout(() => {
+          pane.isScrolling = false;
+          pane.scrollVelocity = 0;
+          updateVirtualizedPane(id, true);
+        }, 120);
       };
 
-      applyZoom(paneId);
+      applyZoom(paneId, anchor);
       if (propagateSync && state.syncZoom) {
         const other = paneId === 'left' ? 'right' : 'left';
-        applyZoom(other);
+        applyZoom(other, null);
       }
       scheduleSaveStudyData();
+    }
+
+    // ==================== PINCH & CTRL+WHEEL ZOOM ====================
+    // Trackpad pinch arrives as ctrl+wheel (Chrome, Edge, Firefox), as gesture* events (Safari on
+    // macOS/iOS), or as two-finger touches (Android). All feed one per-frame zoom request.
+    function initZoomGestures(paneId) {
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const pane = state.panes[paneId];
+      const clamp = (z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+      const anchorFrom = (clientX, clientY) => {
+        const r = container.getBoundingClientRect();
+        return { x: clientX - r.left, y: clientY - r.top };
+      };
+
+      let target = null;
+      let targetAnchor = null;
+      let frame = 0;
+      const requestZoom = (z, anchor) => {
+        target = clamp(z);
+        targetAnchor = anchor;
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          setPaneZoom(paneId, target, true, targetAnchor);
+        });
+      };
+
+      // Float accumulator so many tiny pinch deltas are not lost to 0.01 rounding
+      let wheelZoom = null;
+      let wheelResetTimer = null;
+      container.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey || !state.pdfDoc) return;
+        e.preventDefault(); // stop browser page zoom
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
+        const delta = Math.max(-WHEEL_ZOOM_MAX_DELTA, Math.min(WHEEL_ZOOM_MAX_DELTA, e.deltaY * unit));
+        if (wheelZoom === null) wheelZoom = pane.zoom;
+        wheelZoom = clamp(wheelZoom * Math.exp(-delta * WHEEL_ZOOM_SPEED));
+        clearTimeout(wheelResetTimer);
+        wheelResetTimer = setTimeout(() => { wheelZoom = null; }, 250);
+        requestZoom(wheelZoom, anchorFrom(e.clientX, e.clientY));
+      }, { passive: false });
+
+      let gestureStartZoom = null;
+      container.addEventListener('gesturestart', (e) => {
+        e.preventDefault();
+        gestureStartZoom = pane.zoom;
+      });
+      container.addEventListener('gesturechange', (e) => {
+        e.preventDefault();
+        if (gestureStartZoom === null || !state.pdfDoc) return;
+        requestZoom(gestureStartZoom * e.scale, anchorFrom(e.clientX, e.clientY));
+      });
+      container.addEventListener('gestureend', (e) => {
+        e.preventDefault();
+        gestureStartZoom = null;
+      });
+
+      if (!('ongesturestart' in window)) {
+        let pinch = null;
+        const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+        container.addEventListener('touchstart', (e) => {
+          if (e.touches.length === 2) pinch = { d0: dist(e.touches) || 1, z0: pane.zoom };
+        }, { passive: true });
+        container.addEventListener('touchmove', (e) => {
+          if (!pinch || e.touches.length !== 2 || !state.pdfDoc) return;
+          e.preventDefault();
+          const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+          const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+          requestZoom((pinch.z0 * dist(e.touches)) / pinch.d0, anchorFrom(mx, my));
+        }, { passive: false });
+        container.addEventListener('touchend', (e) => {
+          if (e.touches.length < 2) pinch = null;
+        }, { passive: true });
+      }
     }
 
     // ==================== 3. IDLE-TIME FULL-TEXT SEARCH INDEXER ====================
@@ -2627,6 +3053,8 @@
         state.search.indexedCount = state.totalPages;
         updateIndexStatusPill(true);
         if (state.search.query) executeSearch(false);
+        await waitForFirstPaint();
+        if (sessionId === state.search.indexerSessionId) startBackgroundThumbnailer();
         return;
       }
 
@@ -2634,12 +3062,16 @@
       updateIndexStatusPill(false);
 
       // Defer until the first page is on screen (or a timeout, e.g. a blank first page)
-      await Promise.race([
+      await waitForFirstPaint();
+      if (sessionId !== state.search.indexerSessionId) return;
+      runIdleIndexer(sessionId);
+    }
+
+    function waitForFirstPaint() {
+      return Promise.race([
         state.firstPaintPromise,
         new Promise((resolve) => setTimeout(resolve, INDEX_FIRST_PAINT_TIMEOUT_MS)),
       ]);
-      if (sessionId !== state.search.indexerSessionId) return;
-      runIdleIndexer(sessionId);
     }
 
     function isRenderingBusy() {
@@ -2670,6 +3102,7 @@
               let text = '';
               try {
                 const page = await pdfDoc.getPage(p);
+                if (alive()) notePageSize(p, page);
                 const tc = await page.getTextContent();
                 text = tc.items.map((it) => it.str).join(' ');
               } catch {}
@@ -2694,7 +3127,71 @@
             state.search.indexerRunning = false;
             updateIndexStatusPill(true);
             idbPut('textIndex', state.fileKey, state.search.pageTexts);
+            startBackgroundThumbnailer();
           }
+        });
+      };
+      step();
+    }
+
+    // ==================== BACKGROUND WHOLE-BOOK THUMBNAILS ====================
+    // After indexing, renders a small thumbnail for every page that does not have one yet, nearest
+    // to the reader's current pages first, one page per idle slice, pausing while the reader
+    // scrolls, a visible page renders, or the tab is hidden. Thumbnails persist, so this runs once
+    // per book (resuming where it stopped), after which every page paints instantly even on the
+    // first visit. Measures page sizes along the way.
+    const BG_THUMB_BUSY_RETRY_MS = 400;
+
+    function startBackgroundThumbnailer() {
+      if (!state.pdfDoc || typeof createImageBitmap !== 'function') return;
+      const sessionId = ++state.bgThumbSessionId;
+      const pdfDoc = state.pdfDoc;
+      const alive = () => sessionId === state.bgThumbSessionId && state.pdfDoc === pdfDoc;
+
+      // Order pages by distance from the pages being read
+      const anchors = activePaneIds().map((id) => state.panes[id].currentPage);
+      const order = [];
+      for (let p = 1; p <= state.totalPages; p++) order.push(p);
+      order.sort((a, b) =>
+        Math.min(...anchors.map((c) => Math.abs(a - c))) - Math.min(...anchors.map((c) => Math.abs(b - c))) || a - b
+      );
+      let idx = 0;
+
+      const isMounted = (p) => activePaneIds().some((id) => state.panes[id].mountedSlots.has(p));
+
+      const step = () => {
+        if (!alive()) return;
+        while (idx < order.length && state.thumbBlobs.has(order[idx])) idx++;
+        if (idx >= order.length) return;
+        if (isRenderingBusy() || document.hidden) {
+          setTimeout(step, BG_THUMB_BUSY_RETRY_MS);
+          return;
+        }
+        runWhenIdle(async () => {
+          if (!alive()) return;
+          const p = order[idx++];
+          if (state.thumbBlobs.has(p)) {
+            step();
+            return;
+          }
+          try {
+            const page = await pdfDoc.getPage(p);
+            if (!alive()) return;
+            notePageSize(p, page);
+            const base = page.getViewport({ scale: 1.0 });
+            const viewport = page.getViewport({ scale: THUMB_WIDTH / base.width });
+            const canvas = document.createElement('canvas');
+            canvas.width = THUMB_WIDTH;
+            canvas.height = Math.max(1, Math.round(viewport.height));
+            await page.render({ canvas, viewport, background: '#ffffff' }).promise;
+            if (!alive()) return;
+            captureThumbnail(p, canvas);
+            canvas.width = 0;
+            // Drop this page's cached operator list etc. unless it is on screen: a 1000-page book
+            // would otherwise keep every page's drawing commands in memory.
+            if (!isMounted(p)) page.cleanup();
+          } catch {}
+          step();
         });
       };
       step();
@@ -2943,11 +3440,7 @@
         const fullCanvas = document.createElement('canvas');
         fullCanvas.width = Math.max(1, Math.floor(vp.width));
         fullCanvas.height = Math.max(1, Math.floor(vp.height));
-        const fCtx = fullCanvas.getContext('2d', { alpha: false });
-        fCtx.fillStyle = '#ffffff';
-        fCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
-
-        await page.render({ canvasContext: fCtx, viewport: vp }).promise;
+        await page.render({ canvas: fullCanvas, viewport: vp, background: '#ffffff' }).promise;
 
         const sx = Math.max(0, Math.floor(normRect.x * fullCanvas.width));
         const sy = Math.max(0, Math.floor(normRect.y * fullCanvas.height));
@@ -3639,6 +4132,7 @@
         idbDelete('pdfBlobs', fileKey),
         idbDelete('textIndex', fileKey),
         idbDelete('outlineCache', fileKey),
+        idbDelete('pageSizes', fileKey),
         idbDelete('thumbs', IDBKeyRange.bound(prefix, `${prefix}\uffff`)),
       ]);
       const recent = await idbGet('lastFile', 'recent');
@@ -3665,7 +4159,14 @@
       });
 
       const openSample = async () => {
-        const blob = await buildSampleTextbookBlob();
+        let blob;
+        try {
+          blob = await buildSampleTextbookBlob();
+        } catch (err) {
+          console.error('Sample build failed:', err);
+          showToast('Could not build the sample textbook (pdf-lib failed to load).', 'warn');
+          return;
+        }
         await loadPdfBlob(blob, 'Sample_Calculus_LinearAlgebra.pdf', true);
       };
       document.getElementById('btn-load-sample').addEventListener('click', openSample);
@@ -4053,6 +4554,7 @@
           () => handlePaneScroll(paneId),
           { passive: true }
         );
+        initZoomGestures(paneId);
       });
 
       // Manual Page Offset Fallback
@@ -4213,16 +4715,56 @@
       });
     }
 
+    // ==================== OFFLINE / INSTANT REPEAT VISITS ====================
+    function registerServiceWorker() {
+      if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+      navigator.serviceWorker
+        .register('sw.js')
+        .then(() => navigator.serviceWorker.ready)
+        .then((reg) => {
+          // On a first visit pdf.js was fetched before the worker was active: ask it to cache the
+          // build this browser uses (modern or legacy) so the next visit is fully offline-capable.
+          const { base } = window.PDFJS_CONFIG;
+          reg.active?.postMessage({
+            type: 'precache',
+            urls: [`${base}/pdf.min.mjs`, `${base}/pdf.worker.min.mjs`, `${base}/pdf.renderer.min.mjs`],
+          });
+        })
+        .catch((err) => console.warn('Service worker registration failed:', err));
+    }
+
     // ==================== BOOTSTRAP ====================
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
       initEventListeners();
+      registerServiceWorker();
+      // Start the pdf.js worker now so it is ready before the first book is opened
+      window.pdfjsReady.then((lib) => getSharedPdfWorker(lib)).catch((err) => {
+        console.error('PDF.js failed to load:', err);
+        showToast('PDF engine failed to load. Check your connection and reload.', 'warn');
+      });
       // Don't lose batched thumbnail writes when the tab is hidden or closed
       window.addEventListener('pagehide', flushThumbnailWrites);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushThumbnailWrites();
       });
       await refreshShelfBadge();
+
+      // Installed app opened via a .pdf file (OS "Open with"): load that file instead of the last book
+      if ('launchQueue' in window) {
+        window.launchQueue.setConsumer(async (launchParams) => {
+          const handle = launchParams.files?.[0];
+          if (!handle) return;
+          try {
+            const file = await handle.getFile();
+            await loadPdfBlob(file, file.name, false);
+          } catch (err) {
+            console.error('Could not open launched file:', err);
+            showToast('Could not open that PDF file.', 'warn');
+          }
+        });
+      }
+      if (new URLSearchParams(location.search).get('launch') === 'file') return;
 
       // Auto-restore last opened textbook from IndexedDB
       const recent = await idbGet('lastFile', 'recent');
