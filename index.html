@@ -3,37 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScholarSplit Ultra — Multi-Threaded OffscreenCanvas Textbook Reader</title>
+  <meta name="theme-color" content="#4f46e5" />
+  <!-- Installable as a desktop/mobile app (own window, dock/taskbar icon, opens .pdf files) -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <title>ScholarSplit — Ultra-Fast Academic Textbook PDF Reader &amp; Active-Recall Workspace</title>
 
-  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <!-- Google Fonts: Inter & JetBrains Mono (non-blocking: text paints in the system font, then swaps) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet" media="print" onload="this.media='all'" />
 
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Precompiled Tailwind + only the Lucide icons this page uses. Rebuild both with tools/build.sh -->
+  <link rel="stylesheet" href="tailwind.css" />
+  <script src="icons.js" defer></script>
 
-  <!-- PDF.js v3.11.174 -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf_viewer.min.css" />
-
-  <!-- pdf-lib for generating rich multi-page sample textbook with outline & Roman page labels -->
-  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
-
+  <!-- PDF.js: fetched in parallel with page parsing (dynamic import does not block rendering).
+       The modern build relies on very recent JS built-ins; browsers without them get the legacy build. -->
   <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-        },
-      },
-    };
+    (function () {
+      const version = '6.5.438';
+      const cdn = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}`;
+      const forceLegacy = /[?&]pdfjs=legacy\b/.test(location.search);
+      const modern =
+        !forceLegacy &&
+        typeof Map.prototype.getOrInsertComputed === 'function' &&
+        typeof Math.sumPrecise === 'function' &&
+        typeof Uint8Array.fromBase64 === 'function' &&
+        typeof Promise.try === 'function' &&
+        typeof URL.parse === 'function' &&
+        typeof Set.prototype.union === 'function' &&
+        typeof globalThis.Iterator?.prototype?.toArray === 'function';
+      const base = `${cdn}/${modern ? 'build' : 'legacy/build'}`;
+      window.PDFJS_CONFIG = { version, cdn, base, legacy: !modern };
+      window.pdfjsReady = import(`${base}/pdf.min.mjs`).then((lib) => {
+        lib.GlobalWorkerOptions.workerSrc = `${base}/pdf.worker.min.mjs`;
+        // Rasterize pages in a separate renderer worker (OffscreenCanvas) instead of the main thread
+        lib.GlobalWorkerOptions.rendererSrc = `${base}/pdf.renderer.min.mjs`;
+        window.pdfjsLib = lib;
+        return lib;
+      });
+    })();
   </script>
 
   <style>
@@ -111,7 +124,13 @@
       font-variant-numeric: tabular-nums;
     }
 
-    /* Virtualized Page Slot with strict CSS containment for zero-recalc 60/120fps scrolling */
+    /* One-finger pan stays native; two-finger pinch is handled by the app (pane zoom, not page zoom) */
+    #left-scroll-container,
+    #right-scroll-container {
+      touch-action: pan-x pan-y;
+    }
+
+    /* Virtualized Page Slot with strict CSS containment for zero-recalc 60fps scrolling */
     .page-slot {
       position: absolute;
       left: 50%;
@@ -147,15 +166,79 @@
       backdrop-filter: blur(2px);
     }
 
-    /* PDF.js Text Layer (mounted on-demand when stationary) */
+    /* PDF.js v6 Text Layer (mounted on-demand when stationary). Minimal subset of pdf_viewer.css:
+       the TextLayer sizes itself from --total-scale-factor, which is set per slot to the pane zoom. */
     .page-slot .textLayer {
+      --scale-round-x: 1px;
+      --scale-round-y: 1px;
+      --min-font-size: 1;
+      --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+      --min-font-size-inv: calc(1 / var(--min-font-size));
+      color-scheme: only light;
       position: absolute;
+      text-align: initial;
       inset: 0;
+      overflow: clip;
       opacity: 0.28;
       line-height: 1;
+      letter-spacing: normal;
+      word-spacing: normal;
+      -webkit-text-size-adjust: none;
+      text-size-adjust: none;
+      forced-color-adjust: none;
+      transform-origin: 0 0;
+      caret-color: CanvasText;
       z-index: 2;
       pointer-events: auto;
       user-select: text;
+    }
+    .page-slot .textLayer :is(span, br) {
+      color: transparent;
+      position: absolute;
+      white-space: pre;
+      cursor: text;
+      transform-origin: 0% 0%;
+      user-select: text;
+    }
+    .page-slot .textLayer > :not(.markedContent),
+    .page-slot .textLayer .markedContent span:not(.markedContent) {
+      z-index: 1;
+      --font-height: 0;
+      font-size: calc(var(--text-scale-factor) * var(--font-height));
+      --scale-x: 1;
+      --rotate: 0deg;
+      transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+    }
+    .page-slot .textLayer .markedContent {
+      display: contents;
+    }
+    .page-slot .textLayer span[role="img"] {
+      user-select: none;
+      cursor: default;
+    }
+    .page-slot .textLayer br::selection {
+      background: transparent;
+    }
+    .page-slot .textLayer .endOfContent {
+      display: block;
+      position: absolute;
+      inset: 100% 0 0;
+      z-index: 0;
+      cursor: default;
+      user-select: none;
+    }
+    .page-slot .textLayer.selecting .endOfContent {
+      top: 0;
+    }
+
+    /* High-zoom detail overlay: sharp render of only the visible part of the page, positioned in
+       percentages so it stays aligned (stretched) while zooming until it is re-rendered. */
+    .page-slot canvas.detail-canvas {
+      position: absolute;
+      width: auto;
+      height: auto;
+      z-index: 1;
+      pointer-events: none;
     }
 
     .tool-mode-interactive .page-slot .textLayer {
@@ -286,12 +369,12 @@
 
       <div class="flex items-center gap-2 pr-2 border-r border-slate-200/80">
         <div class="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-2xs shrink-0">
-          <i data-lucide="zap" class="w-4 h-4"></i>
+          <i data-lucide="book-open-check" class="w-4 h-4"></i>
         </div>
         <div class="hidden sm:block">
           <div class="flex items-center gap-1.5">
             <h1 class="text-sm font-bold tracking-tight leading-none">ScholarSplit</h1>
-            <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 border border-violet-500/30">ULTRA</span>
+            <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 border border-emerald-500/30">PRO</span>
           </div>
           <p id="doc-title-display" class="text-[11px] opacity-70 truncate max-w-[140px] mt-0.5">No textbook loaded</p>
         </div>
@@ -386,7 +469,7 @@
     <!-- Right: Ctrl+F Search, Reading Theme (Light/Sepia/Dark), Swap Panes, Split/Single & Shortcuts (?) -->
     <div class="flex items-center gap-1.5">
       <!-- Ctrl+F Search Button -->
-      <button id="btn-open-search" title="Trigram-Indexed Full-Textbook Search (Ctrl+F / Cmd+F)"
+      <button id="btn-open-search" title="Full-Textbook Search (Ctrl+F / Cmd+F)"
         class="themed-subtle border px-2 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 hover:border-indigo-400 transition">
         <i data-lucide="search" class="w-3.5 h-3.5 text-indigo-500"></i>
         <span class="hidden md:inline">Find</span>
@@ -467,10 +550,10 @@
   </div>
 
   <!-- ==================== FLOATING CTRL+F SEARCH BAR & RESULTS POPOVER ==================== -->
-  <div id="search-popover" class="hidden fixed top-14 right-4 z-40 w-[410px] max-w-[calc(100vw-2rem)] themed-surface rounded-2xl shadow-2xl border overflow-hidden">
+  <div id="search-popover" class="hidden fixed top-14 right-4 z-40 w-[400px] max-w-[calc(100vw-2rem)] themed-surface rounded-2xl shadow-2xl border overflow-hidden">
     <div class="p-2.5 themed-subtle border-b flex items-center gap-1.5">
       <i data-lucide="search" class="w-4 h-4 text-indigo-500 shrink-0 ml-1"></i>
-      <input id="search-input" type="text" placeholder="Trigram full-book search (Enter / Shift+Enter)..."
+      <input id="search-input" type="text" placeholder="Search entire textbook (Enter / Shift+Enter)..."
         class="flex-1 bg-transparent text-xs focus:outline-none px-1 py-1" />
 
       <button id="btn-search-case" title="Case Sensitive (Aa)"
@@ -492,7 +575,6 @@
     <div class="px-3 py-1.5 border-b border-slate-400/20 flex items-center justify-between text-[11px] opacity-80">
       <div class="flex items-center gap-2">
         <span id="search-counter" class="font-mono tabular-nums font-medium">0 matches</span>
-        <span id="search-latency-badge" class="hidden text-emerald-600 font-mono tabular-nums"></span>
         <span id="search-indexing-badge" class="hidden text-indigo-500 font-mono tabular-nums"></span>
       </div>
       <div class="flex items-center gap-1">
@@ -509,7 +591,7 @@
 
     <div id="search-results-list" class="max-h-72 overflow-y-auto divide-y divide-slate-400/15">
       <div class="p-6 text-center text-xs opacity-60">
-        Type any theorem, formula, or problem number to search across all pages via off-thread trigram index.
+        Type any theorem, formula, or problem number to search across all pages.
       </div>
     </div>
   </div>
@@ -636,21 +718,14 @@
         <div id="notes-list" class="flex-1 overflow-y-auto p-3 space-y-2"></div>
       </div>
 
-      <!-- Speed Telemetry, Page Offset Calibration & JSON Backup Footer -->
+      <!-- Telemetry, Page Offset Calibration & JSON Backup Footer -->
       <div class="p-3 border-t themed-subtle space-y-2">
-        <!-- Multi-Thread Worker & L1/L2 Cache Telemetry -->
-        <div class="p-2 rounded-xl border border-slate-400/25 themed-surface space-y-1 text-[10px] font-mono tabular-nums">
-          <div class="flex items-center justify-between">
-            <span id="worker-pool-telemetry" class="text-violet-600 font-semibold">Pool: 4 Offscreen Workers</span>
-            <span id="cache-telemetry" class="opacity-85" title="L1 GPU ImageBitmaps / L2 IndexedDB WebP Disk Tiles">L1: 0/48 · L2: 0</span>
-          </div>
-          <div class="flex items-center justify-between opacity-80">
-            <span id="index-status-pill" class="flex items-center gap-1.5">
-              <span id="index-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
-              <span id="index-status-text">Search Idle</span>
-            </span>
-            <span id="search-speed-telemetry" class="text-emerald-600">Trigram Ready</span>
-          </div>
+        <div class="flex items-center justify-between text-[11px] opacity-80">
+          <span id="index-status-pill" class="flex items-center gap-1.5 font-mono tabular-nums">
+            <span id="index-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+            <span id="index-status-text">Idle</span>
+          </span>
+          <span id="cache-telemetry" class="font-mono tabular-nums text-[10px] opacity-75" title="Sharp page bitmaps cached in memory (pages · MB used / budget)">0p · 0 MB</span>
         </div>
 
         <!-- Manual Page Offset Calibration -->
@@ -680,12 +755,12 @@
       <!-- Empty State / Drag & Drop Overlay -->
       <div id="empty-state" class="absolute inset-0 z-10 flex items-center justify-center p-6 themed-viewport/95 backdrop-blur-xs">
         <div id="drop-zone-box" class="max-w-xl w-full themed-surface border-2 border-dashed rounded-2xl p-8 text-center shadow-sm transition">
-          <div class="w-14 h-14 rounded-2xl bg-violet-500/15 text-violet-500 flex items-center justify-center mx-auto mb-4">
-            <i data-lucide="cpu" class="w-7 h-7"></i>
+          <div class="w-14 h-14 rounded-2xl bg-indigo-500/15 text-indigo-500 flex items-center justify-center mx-auto mb-4">
+            <i data-lucide="zap" class="w-7 h-7"></i>
           </div>
-          <h2 class="text-lg font-bold">ScholarSplit Ultra — Zero-Main-Thread PDF Engine</h2>
+          <h2 class="text-lg font-bold">Ultra-Fast 600+ Page Active-Recall Textbook Reader</h2>
           <p class="text-sm opacity-75 mt-1.5 leading-relaxed">
-            Drop any 600+ page textbook PDF here. Powered by a <strong>4-thread OffscreenCanvas Render Worker Pool</strong> with zero-copy <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">ImageBitmap</code> transfers, a two-tier <strong>L1 GPU + L2 IndexedDB WebP disk cache</strong>, directional scroll prediction, and an off-thread <strong>trigram-indexed <kbd class="px-1 py-0.5 text-xs font-mono border border-slate-400/40 rounded">Ctrl+F</kbd> Search Worker</strong>.
+            Drop any large textbook PDF here. Engineered with velocity-gated scroll skipping, <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">0.4x</code> draft-first rendering, a memory-budgeted <code class="text-xs font-mono bg-slate-500/15 px-1 rounded">ImageBitmap</code> cache with direction-aware prefetch, instant thumbnails on reopen, pinned formula snapshots, a missed-problem review queue, and an idle-time <kbd class="px-1.5 py-0.5 text-xs font-mono border border-slate-400/40 rounded">Ctrl+F</kbd> search engine.
           </p>
           <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
             <label class="cursor-pointer bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-xs">
@@ -914,7 +989,7 @@
         </button>
       </div>
       <p class="text-xs opacity-75 mb-3">
-        Switch between your saved textbooks. ScholarSplit Ultra automatically restores your exact Left/Right pages, zoom level, L2 disk render cache, pinned formulas, and grading stamps.
+        Switch between your saved textbooks. ScholarSplit automatically restores your exact Left/Right pages, zoom level, pinned formulas, and grading stamps.
       </p>
       <div id="bookshelf-list" class="max-h-72 overflow-y-auto space-y-2"></div>
     </div>
@@ -954,18 +1029,41 @@
 
   <!-- ==================== APPLICATION ENGINE ==================== -->
   <script>
-    const PDFJS_VERSION = '3.11.174';
-    const PDFJS_CDN_BASE = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}`;
-    pdfjsLib.GlobalWorkerOptions.workerSrc = `${PDFJS_CDN_BASE}/pdf.worker.min.js`;
+    // pdfjsLib is loaded asynchronously by the loader in <head>; await window.pdfjsReady before use.
+    const PDF_LIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'; // sample book only
 
     const PAGE_GAP = 18;
     const OVERSCAN = 1;
-    const DRAFT_SCALE = 0.4;              // 0.4x draft pass for <6ms initial paint
-    const L1_BITMAP_CACHE_MAX = 48;       // L1: 48-page GPU ImageBitmap LRU cache
-    const L2_DISK_CACHE_MAX = 320;        // L2: Persistent IndexedDB WebP disk tile cap
-    const VELOCITY_SKIP_THRESHOLD = 2.8;  // px/ms threshold to defer intermediate draws during fast scrubbing
-    const MAX_SHELF_BLOB_BYTES = 120 * 1024 * 1024;
-    const SUPPORTS_OFFSCREEN_CANVAS = typeof OffscreenCanvas !== 'undefined';
+    const DRAFT_SCALE = 0.4;              // Low-res draft pass, used only while scrolling with no thumbnail available
+    const VELOCITY_SKIP_THRESHOLD = 2.5;  // px/ms threshold to defer canvas draws during fast scrubbing
+    const MAX_SHELF_BLOB_BYTES = 120 * 1024 * 1024; // Store PDFs up to 120 MB in IndexedDB bookshelf
+
+    // Sharp-bitmap cache is bounded by decoded bytes (w*h*4), not page count: one page at
+    // 260% zoom on a 2x display is ~50 MB, so a fixed page count can exhaust tab memory.
+    const DEVICE_MEM_GB = navigator.deviceMemory || 4;
+    const BITMAP_CACHE_BUDGET_BYTES = (DEVICE_MEM_GB <= 2 ? 128 : DEVICE_MEM_GB <= 4 ? 256 : 400) * 1024 * 1024;
+    const BITMAP_CACHE_MAX_ENTRIES = 80;  // Hard cap on entry count regardless of byte size
+
+    // Direction-aware idle prefetch
+    const PREFETCH_AHEAD = 3;             // Pages pre-rendered in the scroll direction
+    const PREFETCH_BEHIND = 1;            // Pages pre-rendered against the scroll direction
+
+    // Persistent per-page thumbnails: instant placeholders on revisit/reopen instead of draft re-renders
+    const THUMB_WIDTH = 320;              // Thumbnail pixel width (JPEG, ~15-30 KB each)
+    const THUMB_DECODED_MAX = 48;         // Decoded thumbnail ImageBitmaps held in memory (~0.4 MB each)
+    const THUMB_FLUSH_MS = 1500;          // Batch thumbnail writes to IndexedDB
+
+    // High-zoom detail rendering: the full-page bitmap is capped at this many device pixels; above
+    // it, the page gets a capped (slightly soft) base image plus a sharp overlay of only the
+    // visible region. A 260% page on a 2x display would otherwise be ~13 MP / 50 MB per page.
+    const FULL_PAGE_MAX_PIXELS = 5.5e6;
+    const DETAIL_MARGIN_PX = 128;         // CSS px rendered beyond the visible edge of the page
+
+    // Pinch / Ctrl+wheel zoom
+    const ZOOM_MIN = 0.4;
+    const ZOOM_MAX = 2.6;
+    const WHEEL_ZOOM_SPEED = 0.0075;      // zoom factor per wheel delta pixel (exponential)
+    const WHEEL_ZOOM_MAX_DELTA = 25;      // clamps mouse-wheel notches to a ~20% step
 
     const HIGHLIGHT_COLORS = {
       yellow: 'rgba(253, 224, 71, 0.45)',
@@ -979,6 +1077,7 @@
      */
     const state = {
       pdfDoc: null,
+      pdfWorker: null,           // one pdf.js worker reused by every document (started at boot)
       activeBlobUrl: null,
       fileKey: null,
       fileName: '',
@@ -988,23 +1087,37 @@
       baseWidths: null,
       baseHeights: null,
       pageMeasured: null,
+      measuredCount: 0,
+      relayoutPending: false,
+      pageSizesSaved: false,
+
+      // Background thumbnail generator session (bumped to stop it)
+      bgThumbSessionId: 0,
 
       // Native PDF Metadata: Embedded Page Labels & Chapter Outline
       pageLabels: null,
       labelToPageMap: new Map(),
       outlineItems: [],
 
-      // Two-Tier Cache: L1 GPU ImageBitmap LRU + L2 IndexedDB WebP Disk Cache
-      l1BitmapCache: new Map(),
-      l2DiskTileCount: 0,
+      // Byte-budgeted LRU ImageBitmap Cache & Deduplicated In-Flight Render Promises
+      bitmapCache: new Map(),
+      bitmapCacheBytes: 0,
       inflightSharpRenders: new Map(),
 
-      // Multi-Threaded OffscreenCanvas Render Worker Pool
-      renderPool: null,
+      // Per-page thumbnails: encoded JPEG blobs (persisted) + small LRU of decoded bitmaps
+      thumbBlobs: new Map(),       // pageNum -> Blob
+      thumbDecoded: new Map(),     // pageNum -> ImageBitmap (LRU)
+      thumbDecoding: new Map(),    // pageNum -> Promise<ImageBitmap|null>
+      thumbPendingWrites: new Map(), // pageNum -> Blob awaiting IndexedDB flush
+      thumbFlushTimer: null,
+
+      // Resolves once the first sharp page has painted; deferred work (search indexing) waits on it
+      firstPaintPromise: null,
+      firstPaintResolve: null,
 
       // Workspace UI
-      themeMode: 'light',
-      viewMode: 'split',
+      themeMode: 'light',        // 'light' | 'sepia' | 'dark'
+      viewMode: 'split',         // 'split' | 'single'
       sidebarOpen: true,
       activeSidebarTab: 'contents',
       syncZoom: false,
@@ -1013,14 +1126,14 @@
       activeNoteTagFilter: 'all',
 
       // Annotation & Snapshot Tools
-      activeTool: 'select',
+      activeTool: 'select',      // 'select' | 'highlight' | 'stamp' | 'note' | 'formula' | 'eraser'
       highlightColor: 'yellow',
-      stampType: 'check',
+      stampType: 'check',        // 'check' | 'cross' | 'review'
 
       // Missed Problems Review Queue Index
       missedReviewIdx: -1,
 
-      // Dual-Pane Virtualized Scrollers with Scroll Velocity & Direction Telemetry
+      // Dual-Pane Virtualized Scrollers with Scroll Velocity Telemetry
       panes: {
         left: {
           currentPage: 1,
@@ -1032,7 +1145,7 @@
           lastScrollTop: 0,
           lastScrollTime: 0,
           scrollVelocity: 0,
-          scrollDirection: 1, // +1 down, -1 up
+          scrollDir: 1,
           scrollIdleTimer: null,
           rafPending: false,
         },
@@ -1046,7 +1159,7 @@
           lastScrollTop: 0,
           lastScrollTime: 0,
           scrollVelocity: 0,
-          scrollDirection: 1,
+          scrollDir: 1,
           scrollIdleTimer: null,
           rafPending: false,
         },
@@ -1059,541 +1172,403 @@
         lastRightPage: 1,
         leftZoom: null,
         rightZoom: null,
-        bookmarks: [],
+        bookmarks: [],       // Supports single { id, label, page } and linked { id, label, leftPage, rightPage }
         highlights: [],
         stamps: [],
-        notes: [],
-        pinnedFormulas: [],
+        notes: [],           // { id, page, x, y, text, tag }
+        pinnedFormulas: [],  // { id, page, dataUrl, label }
         scratchpad: '',
       },
 
-      // Off-Thread Trigram-Indexed Ctrl+F Search Worker State
+      // Idle-time full-text search indexer (shares the main pdf.js document)
       search: {
         isOpen: false,
         query: '',
         caseSensitive: false,
         wholeWord: false,
+        pageTexts: [],
+        indexedFlags: null,
         indexedCount: 0,
         indexerRunning: false,
         indexerSessionId: 0,
-        worker: null,
-        totalMatches: 0,
         matches: [],
         activeMatchIdx: -1,
-        lastSearchMs: 0,
         pageBoxCache: new Map(),
       },
 
-      pendingBookmarkMode: 'single',
+      pendingBookmarkMode: 'single', // 'single' | 'linked'
       pendingBookmarkPage: null,
       editingNoteId: null,
       editingNoteTag: '',
     };
 
-    // ==================== 1. MULTI-THREADED OFFSCREENCANVAS RENDER WORKER POOL ====================
-    class OffscreenRenderWorkerPool {
-      constructor(size = Math.min(4, navigator.hardwareConcurrency || 4)) {
-        this.size = Math.max(2, size);
-        this.workers = [];
-        this.workerSupported = SUPPORTS_OFFSCREEN_CANVAS;
-        this.nextJobId = 1;
-        this.pendingJobs = new Map(); // jobId -> { resolve, reject, workerIdx, priority }
-        this.workerQueues = [];       // per-worker active job count
-        this.rrCursor = 0;
-        this.blobUrl = null;
-      }
-
-      init(blobUrl) {
-        this.destroy();
-        this.blobUrl = blobUrl;
-
-        if (!this.workerSupported) {
-          updateWorkerTelemetry(0, false);
-          return;
-        }
-
-        const workerCode = `
-          importScripts('${PDFJS_CDN_BASE}/pdf.min.js');
-          pdfjsLib.GlobalWorkerOptions.workerSrc = '${PDFJS_CDN_BASE}/pdf.worker.min.js';
-
-          let pdfDocPromise = null;
-          const activeTasks = new Map();
-
-          function getDoc(blobUrl) {
-            if (!pdfDocPromise) {
-              pdfDocPromise = pdfjsLib.getDocument({
-                url: blobUrl,
-                rangeChunkSize: 65536,
-                disableAutoFetch: true,
-                disableStream: false,
-              }).promise;
-            }
-            return pdfDocPromise;
-          }
-
-          self.onmessage = async (e) => {
-            const msg = e.data;
-            if (msg.type === 'cancel') {
-              const task = activeTasks.get(msg.jobId);
-              if (task) {
-                try { task.cancel(); } catch {}
-                activeTasks.delete(msg.jobId);
-              }
-              return;
-            }
-
-            if (msg.type === 'render') {
-              const { jobId, blobUrl, pageNum, scale, encodeWebp } = msg;
-              try {
-                const pdfDoc = await getDoc(blobUrl);
-                const page = await pdfDoc.getPage(pageNum);
-                const baseVp = page.getViewport({ scale: 1.0 });
-                const viewport = page.getViewport({ scale });
-
-                const w = Math.max(1, Math.floor(viewport.width));
-                const h = Math.max(1, Math.floor(viewport.height));
-                const offscreen = new OffscreenCanvas(w, h);
-                const ctx = offscreen.getContext('2d', { alpha: false });
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(0, 0, w, h);
-
-                const renderTask = page.render({ canvasContext: ctx, viewport });
-                activeTasks.set(jobId, renderTask);
-                await renderTask.promise;
-                activeTasks.delete(jobId);
-
-                let webpBlob = null;
-                if (encodeWebp && typeof offscreen.convertToBlob === 'function') {
-                  try {
-                    webpBlob = await offscreen.convertToBlob({ type: 'image/webp', quality: 0.86 });
-                  } catch {}
-                }
-
-                const bitmap = offscreen.transferToImageBitmap();
-                self.postMessage(
-                  {
-                    type: 'rendered',
-                    jobId,
-                    pageNum,
-                    scale,
-                    bitmap,
-                    webpBlob,
-                    baseWidth: baseVp.width,
-                    baseHeight: baseVp.height,
-                  },
-                  [bitmap]
-                );
-              } catch (err) {
-                activeTasks.delete(jobId);
-                self.postMessage({
-                  type: 'error',
-                  jobId,
-                  cancelled: err && err.name === 'RenderingCancelledException',
-                  message: String(err),
-                });
-              }
-            }
-          };
-        `;
-
-        try {
-          const codeBlob = new Blob([workerCode], { type: 'application/javascript' });
-          const workerScriptUrl = URL.createObjectURL(codeBlob);
-
-          for (let i = 0; i < this.size; i++) {
-            const w = new Worker(workerScriptUrl);
-            w.onmessage = (e) => this._handleWorkerMessage(i, e.data);
-            w.onerror = () => {
-              this.workerSupported = false;
-              this.destroy();
-              updateWorkerTelemetry(0, false);
-            };
-            this.workers.push(w);
-            this.workerQueues.push(0);
-          }
-
-          URL.revokeObjectURL(workerScriptUrl);
-          updateWorkerTelemetry(this.workers.length, true);
-        } catch {
-          this.workerSupported = false;
-          this.destroy();
-          updateWorkerTelemetry(0, false);
-        }
-      }
-
-      _pickWorkerIndex() {
-        let bestIdx = 0;
-        let minLoad = Infinity;
-        for (let i = 0; i < this.workers.length; i++) {
-          const idx = (this.rrCursor + i) % this.workers.length;
-          if (this.workerQueues[idx] < minLoad) {
-            minLoad = this.workerQueues[idx];
-            bestIdx = idx;
-          }
-        }
-        this.rrCursor = (bestIdx + 1) % this.workers.length;
-        return bestIdx;
-      }
-
-      renderPage(pageNum, scale, encodeWebp = false) {
-        if (!this.workerSupported || this.workers.length === 0) {
-          return this._fallbackMainThreadRender(pageNum, scale, encodeWebp);
-        }
-
-        const jobId = this.nextJobId++;
-        const workerIdx = this._pickWorkerIndex();
-        this.workerQueues[workerIdx]++;
-
-        let settleResolve, settleReject;
-        const promise = new Promise((resolve, reject) => {
-          settleResolve = resolve;
-          settleReject = reject;
-        });
-
-        this.pendingJobs.set(jobId, {
-          resolve: settleResolve,
-          reject: settleReject,
-          workerIdx,
-        });
-
-        this.workers[workerIdx].postMessage({
-          type: 'render',
-          jobId,
-          blobUrl: this.blobUrl,
-          pageNum,
-          scale,
-          encodeWebp,
-        });
-
-        return {
-          jobId,
-          promise,
-          cancel: () => this.cancelJob(jobId),
-        };
-      }
-
-      cancelJob(jobId) {
-        const job = this.pendingJobs.get(jobId);
-        if (!job) return;
-        this.pendingJobs.delete(jobId);
-        this.workerQueues[job.workerIdx] = Math.max(0, this.workerQueues[job.workerIdx] - 1);
-        if (this.workers[job.workerIdx]) {
-          this.workers[job.workerIdx].postMessage({ type: 'cancel', jobId });
-        }
-        job.reject(Object.assign(new Error('Cancelled'), { name: 'RenderingCancelledException' }));
-      }
-
-      _handleWorkerMessage(workerIdx, msg) {
-        const job = this.pendingJobs.get(msg.jobId);
-        if (!job) {
-          if (msg.bitmap) {
-            try { msg.bitmap.close(); } catch {}
-          }
-          return;
-        }
-        this.pendingJobs.delete(msg.jobId);
-        this.workerQueues[workerIdx] = Math.max(0, this.workerQueues[workerIdx] - 1);
-
-        if (msg.type === 'rendered') {
-          job.resolve(msg);
-        } else {
-          const err = new Error(msg.message || 'Worker render failed');
-          if (msg.cancelled) err.name = 'RenderingCancelledException';
-          job.reject(err);
-        }
-      }
-
-      _fallbackMainThreadRender(pageNum, scale, encodeWebp) {
-        let cancelled = false;
-        let renderTask = null;
-
-        const promise = (async () => {
-          if (cancelled || !state.pdfDoc) {
-            throw Object.assign(new Error('Cancelled'), { name: 'RenderingCancelledException' });
-          }
-          const page = await state.pdfDoc.getPage(pageNum);
-          const baseVp = page.getViewport({ scale: 1.0 });
-          const viewport = page.getViewport({ scale });
-
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.floor(viewport.width));
-          canvas.height = Math.max(1, Math.floor(viewport.height));
-          const ctx = canvas.getContext('2d', { alpha: false });
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-          renderTask = page.render({ canvasContext: ctx, viewport });
-          await renderTask.promise;
-
-          if (cancelled) {
-            canvas.width = 0;
-            canvas.height = 0;
-            throw Object.assign(new Error('Cancelled'), { name: 'RenderingCancelledException' });
-          }
-
-          let webpBlob = null;
-          if (encodeWebp) {
-            webpBlob = await new Promise((res) => canvas.toBlob(res, 'image/webp', 0.86));
-          }
-          const bitmap = await createImageBitmap(canvas);
-          canvas.width = 0;
-          canvas.height = 0;
-
-          return {
-            pageNum,
-            scale,
-            bitmap,
-            webpBlob,
-            baseWidth: baseVp.width,
-            baseHeight: baseVp.height,
-          };
-        })();
-
-        return {
-          jobId: 0,
-          promise,
-          cancel: () => {
-            cancelled = true;
-            if (renderTask) {
-              try { renderTask.cancel(); } catch {}
-            }
-          },
-        };
-      }
-
-      destroy() {
-        for (const [, job] of this.pendingJobs.entries()) {
-          job.reject(Object.assign(new Error('Pool reset'), { name: 'RenderingCancelledException' }));
-        }
-        this.pendingJobs.clear();
-        for (const w of this.workers) {
-          try { w.terminate(); } catch {}
-        }
-        this.workers = [];
-        this.workerQueues = [];
-      }
+    // ==================== BYTE-BUDGETED LRU IMAGEBITMAP CACHE ====================
+    function getRenderDpr() {
+      return Math.min(window.devicePixelRatio || 1, 2);
     }
 
-    function updateWorkerTelemetry(count, isOffscreen) {
-      const el = document.getElementById('worker-pool-telemetry');
-      if (!el) return;
-      el.textContent = isOffscreen
-        ? `Pool: ${count} Offscreen Workers`
-        : 'Fallback: Main-Thread Canvas';
+    // Device-pixel scale of the full-page "sharp" bitmap: zoom x DPR, capped by FULL_PAGE_MAX_PIXELS.
+    // Every zoom above the cap shares one base bitmap; pageNeedsDetail() then adds a visible-region overlay.
+    function getSharpScale(pageNum, zoom) {
+      const full = zoom * getRenderDpr();
+      const area = state.baseWidths[pageNum] * state.baseHeights[pageNum];
+      const capped = Math.sqrt(FULL_PAGE_MAX_PIXELS / Math.max(1, area));
+      return +Math.min(full, capped).toFixed(2);
     }
 
-    // ==================== 2. TWO-TIER L1 GPU (IMAGEBITMAP) + L2 DISK (WEBP) CACHE ====================
-    function getEffectiveScale(zoom) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      return +(zoom * dpr).toFixed(2);
+    function pageNeedsDetail(pageNum, zoom) {
+      return getSharpScale(pageNum, zoom) < +(zoom * getRenderDpr()).toFixed(2);
     }
 
-    function getCacheKey(pageNum, zoom) {
-      return `${pageNum}_${getEffectiveScale(zoom)}`;
+    function getBitmapCacheKey(pageNum, zoom) {
+      return `${pageNum}_${getSharpScale(pageNum, zoom)}`;
     }
 
-    function getL2DiskKey(pageNum, zoom) {
-      return `${state.fileKey}::${pageNum}::${getEffectiveScale(zoom)}`;
+    function bitmapBytes(entry) {
+      return entry ? entry.width * entry.height * 4 : 0;
     }
 
-    function getL1CachedBitmap(pageNum, zoom) {
-      const key = getCacheKey(pageNum, zoom);
-      const entry = state.l1BitmapCache.get(key);
+    function estimatePageBitmapBytes(pageNum, zoom) {
+      const s = getSharpScale(pageNum, zoom);
+      return Math.ceil(state.baseWidths[pageNum] * s) * Math.ceil(state.baseHeights[pageNum] * s) * 4;
+    }
+
+    function dropBitmapEntry(key) {
+      const entry = state.bitmapCache.get(key);
+      if (!entry) return;
+      state.bitmapCacheBytes -= bitmapBytes(entry);
+      try { entry.bitmap.close(); } catch {}
+      state.bitmapCache.delete(key);
+    }
+
+    function getCachedBitmap(pageNum, zoom) {
+      const key = getBitmapCacheKey(pageNum, zoom);
+      const entry = state.bitmapCache.get(key);
       if (!entry) return null;
-      state.l1BitmapCache.delete(key);
-      state.l1BitmapCache.set(key, entry);
+      state.bitmapCache.delete(key);
+      state.bitmapCache.set(key, entry);
       return entry;
     }
 
-    function putL1CachedBitmap(pageNum, zoom, bitmap) {
-      const key = getCacheKey(pageNum, zoom);
-      if (state.l1BitmapCache.has(key)) {
-        const old = state.l1BitmapCache.get(key);
-        if (old && old.bitmap !== bitmap) {
-          try { old.bitmap.close(); } catch {}
-        }
-        state.l1BitmapCache.delete(key);
+    function putCachedBitmap(pageNum, zoom, bitmap) {
+      const key = getBitmapCacheKey(pageNum, zoom);
+      if (state.bitmapCache.has(key) && state.bitmapCache.get(key).bitmap !== bitmap) {
+        dropBitmapEntry(key);
       }
-      state.l1BitmapCache.set(key, { bitmap, width: bitmap.width, height: bitmap.height });
+      state.bitmapCache.delete(key);
+      const entry = { bitmap, width: bitmap.width, height: bitmap.height };
+      state.bitmapCache.set(key, entry);
+      state.bitmapCacheBytes += bitmapBytes(entry);
 
-      while (state.l1BitmapCache.size > L1_BITMAP_CACHE_MAX) {
-        const oldestKey = state.l1BitmapCache.keys().next().value;
-        const oldest = state.l1BitmapCache.get(oldestKey);
-        if (oldest && oldest.bitmap) {
-          try { oldest.bitmap.close(); } catch {}
-        }
-        state.l1BitmapCache.delete(oldestKey);
+      // Evict least-recently-used until within budget. The newest entry always survives,
+      // even if it alone exceeds the budget (it is the page the reader is looking at).
+      while (
+        state.bitmapCache.size > 1 &&
+        (state.bitmapCacheBytes > BITMAP_CACHE_BUDGET_BYTES || state.bitmapCache.size > BITMAP_CACHE_MAX_ENTRIES)
+      ) {
+        dropBitmapEntry(state.bitmapCache.keys().next().value);
       }
       updateCacheTelemetry();
+      return entry;
     }
 
-    function clearL1BitmapCache() {
-      for (const [, entry] of state.l1BitmapCache.entries()) {
-        if (entry && entry.bitmap) {
-          try { entry.bitmap.close(); } catch {}
-        }
+    function clearBitmapCache() {
+      for (const entry of state.bitmapCache.values()) {
+        try { entry.bitmap.close(); } catch {}
       }
-      state.l1BitmapCache.clear();
+      state.bitmapCache.clear();
+      state.bitmapCacheBytes = 0;
       state.inflightSharpRenders.clear();
       updateCacheTelemetry();
     }
 
-    async function getL2CachedWebpBitmap(pageNum, zoom) {
-      if (!state.fileKey) return null;
-      const diskKey = getL2DiskKey(pageNum, zoom);
-      const record = await idbGet('renderDiskCache', diskKey);
-      if (!record || !record.blob) return null;
-      try {
-        const bitmap = await createImageBitmap(record.blob);
-        putL1CachedBitmap(pageNum, zoom, bitmap);
-        return { bitmap, width: bitmap.width, height: bitmap.height };
-      } catch {
-        return null;
-      }
+    function updateCacheTelemetry() {
+      const el = document.getElementById('cache-telemetry');
+      if (!el) return;
+      const usedMb = Math.round(state.bitmapCacheBytes / 1048576);
+      const budgetMb = Math.round(BITMAP_CACHE_BUDGET_BYTES / 1048576);
+      el.textContent = `${state.bitmapCache.size}p · ${usedMb}/${budgetMb} MB`;
     }
 
-    async function putL2CachedWebpBlob(pageNum, zoom, blob) {
-      if (!state.fileKey || !blob) return;
-      const diskKey = getL2DiskKey(pageNum, zoom);
-      const saved = await idbPut('renderDiskCache', diskKey, {
-        fileKey: state.fileKey,
-        ts: Date.now(),
-        blob,
-      });
-      if (saved) {
-        state.l2DiskTileCount++;
-        updateCacheTelemetry();
-        if (state.l2DiskTileCount > L2_DISK_CACHE_MAX) {
-          pruneOldestL2DiskTiles();
+    // ==================== PERSISTENT PAGE THUMBNAILS ====================
+    // A small JPEG per page, produced as a by-product of every sharp render (a GPU downscale of a
+    // bitmap we already have, no extra PDF rendering). Persisted per book so that on revisit or
+    // reopen a page paints instantly from its thumbnail while the sharp render runs.
+    function thumbKey(fileKey, pageNum) {
+      return `${fileKey}|${pageNum}`;
+    }
+
+    function resetThumbnails() {
+      flushThumbnailWrites();
+      for (const bmp of state.thumbDecoded.values()) {
+        try { bmp.close(); } catch {}
+      }
+      state.thumbDecoded.clear();
+      state.thumbDecoding.clear();
+      state.thumbBlobs.clear();
+    }
+
+    async function loadThumbnailsForBook(fileKey) {
+      const prefix = `${fileKey}|`;
+      const entries = await idbGetRange('thumbs', IDBKeyRange.bound(prefix, `${prefix}￿`));
+      if (state.fileKey !== fileKey) return;
+      for (const { key, value } of entries) {
+        const pageNum = parseInt(key.slice(prefix.length), 10);
+        if (pageNum > 0 && value instanceof Blob && !state.thumbBlobs.has(pageNum)) {
+          state.thumbBlobs.set(pageNum, value);
         }
       }
     }
 
-    async function pruneOldestL2DiskTiles() {
-      try {
-        const db = await openDatabase();
-        const tx = db.transaction('renderDiskCache', 'readwrite');
-        const store = tx.objectStore('renderDiskCache');
-        const entries = [];
-        store.openCursor().onsuccess = (e) => {
-          const cursor = e.target.result;
-          if (cursor) {
-            entries.push({ key: cursor.key, ts: cursor.value?.ts || 0 });
-            cursor.continue();
-          } else {
-            entries.sort((a, b) => a.ts - b.ts);
-            const toDelete = entries.slice(0, Math.max(0, entries.length - L2_DISK_CACHE_MAX));
-            for (const item of toDelete) {
-              store.delete(item.key);
-            }
-            state.l2DiskTileCount = entries.length - toDelete.length;
-            updateCacheTelemetry();
+    function getDecodedThumb(pageNum) {
+      const bmp = state.thumbDecoded.get(pageNum);
+      if (!bmp) return null;
+      state.thumbDecoded.delete(pageNum);
+      state.thumbDecoded.set(pageNum, bmp);
+      return bmp;
+    }
+
+    function rememberDecodedThumb(pageNum, bmp) {
+      const old = state.thumbDecoded.get(pageNum);
+      if (old && old !== bmp) {
+        try { old.close(); } catch {}
+      }
+      state.thumbDecoded.delete(pageNum);
+      state.thumbDecoded.set(pageNum, bmp);
+      while (state.thumbDecoded.size > THUMB_DECODED_MAX) {
+        const oldestKey = state.thumbDecoded.keys().next().value;
+        try { state.thumbDecoded.get(oldestKey).close(); } catch {}
+        state.thumbDecoded.delete(oldestKey);
+      }
+    }
+
+    // Returns a Promise<ImageBitmap|null>, or null when no thumbnail exists for this page.
+    function decodeThumb(pageNum) {
+      if (state.thumbDecoding.has(pageNum)) return state.thumbDecoding.get(pageNum);
+      const blob = state.thumbBlobs.get(pageNum);
+      if (!blob || typeof createImageBitmap !== 'function') return null;
+      const fileKey = state.fileKey;
+      const promise = createImageBitmap(blob)
+        .then((bmp) => {
+          if (state.fileKey !== fileKey) {
+            bmp.close();
+            return null;
           }
-        };
-      } catch {}
+          rememberDecodedThumb(pageNum, bmp);
+          return bmp;
+        })
+        .catch(() => null)
+        .finally(() => state.thumbDecoding.delete(pageNum));
+      state.thumbDecoding.set(pageNum, promise);
+      return promise;
     }
 
-    async function countL2TilesForBook(fileKey) {
-      try {
-        const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction('renderDiskCache', 'readonly');
-          const store = tx.objectStore('renderDiskCache');
-          let count = 0;
-          store.openCursor().onsuccess = (e) => {
-            const cursor = e.target.result;
-            if (cursor) {
-              if (cursor.value?.fileKey === fileKey) count++;
-              cursor.continue();
-            } else {
-              resolve(count);
-            }
-          };
-          tx.onerror = () => resolve(0);
+    function captureThumbnail(pageNum, sharpBitmap) {
+      if (state.thumbBlobs.has(pageNum) || !state.fileKey) return;
+      const fileKey = state.fileKey;
+      const w = THUMB_WIDTH;
+      const h = Math.max(1, Math.round((sharpBitmap.height / sharpBitmap.width) * w));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', { alpha: false });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sharpBitmap, 0, 0, w, h);
+      // Reserve the slot synchronously so concurrent sharp renders do not encode twice
+      state.thumbBlobs.set(pageNum, null);
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(c).then((bmp) => {
+          if (state.fileKey === fileKey) rememberDecodedThumb(pageNum, bmp);
+          else bmp.close();
+        }).catch(() => {});
+      }
+      c.toBlob((blob) => {
+        c.width = 0;
+        c.height = 0;
+        if (state.fileKey !== fileKey) return;
+        if (!blob) {
+          state.thumbBlobs.delete(pageNum);
+          return;
+        }
+        state.thumbBlobs.set(pageNum, blob);
+        state.thumbPendingWrites.set(pageNum, blob);
+        if (!state.thumbFlushTimer) {
+          state.thumbFlushTimer = setTimeout(flushThumbnailWrites, THUMB_FLUSH_MS);
+        }
+      }, 'image/jpeg', 0.72);
+    }
+
+    function flushThumbnailWrites() {
+      clearTimeout(state.thumbFlushTimer);
+      state.thumbFlushTimer = null;
+      if (!state.fileKey || state.thumbPendingWrites.size === 0) return;
+      const records = [];
+      for (const [pageNum, blob] of state.thumbPendingWrites.entries()) {
+        records.push([thumbKey(state.fileKey, pageNum), blob]);
+      }
+      state.thumbPendingWrites.clear();
+      idbPutMany('thumbs', records);
+    }
+
+    // Paint the best placeholder we have into a slot without rendering the PDF. Returns true if
+    // something was painted synchronously; may also paint later once a thumbnail finishes decoding.
+    function paintThumbPlaceholder(slot, pageNum) {
+      const bmp = getDecodedThumb(pageNum);
+      if (bmp) {
+        drawPlaceholderBitmap(slot, bmp);
+        return true;
+      }
+      const pending = decodeThumb(pageNum);
+      if (pending) {
+        pending.then((decoded) => {
+          // Only fill a still-empty canvas; never cover a draft or sharp render
+          if (decoded && slot.el.isConnected && slot.renderTier === 'none') {
+            drawPlaceholderBitmap(slot, decoded);
+          }
         });
-      } catch {
-        return 0;
       }
+      return false;
     }
 
-    function updateCacheTelemetry() {
-      const el = document.getElementById('cache-telemetry');
-      if (el) {
-        el.textContent = `L1: ${state.l1BitmapCache.size}/${L1_BITMAP_CACHE_MAX} · L2: ${state.l2DiskTileCount}`;
-      }
+    function drawPlaceholderBitmap(slot, bmp) {
+      slot.canvas.width = bmp.width;
+      slot.canvas.height = bmp.height;
+      const ctx = slot.canvas.getContext('2d', { alpha: false });
+      ctx.drawImage(bmp, 0, 0);
+      slot.renderTier = 'thumb';
+      removeDraftBadge(slot);
     }
 
     // ==================== INDEXEDDB MULTI-BOOK SHELF & CACHE ENGINE ====================
-    const DB_NAME = 'ScholarSplitUltraDB';
-    const DB_VERSION = 1;
+    const DB_NAME = 'ScholarSplitProDB';
+    const DB_VERSION = 3;
+    // v1 -> v2: PDF bytes move out of 'bookshelf' (now metadata only) into 'pdfBlobs', written
+    // once per book. 'lastFile' becomes a { fileKey, fileName } pointer. 'thumbs' is new.
+    // v3: 'pageSizes' caches every page's dimensions so layout is exact (no jumps) on reopen.
 
+    let dbPromise = null;
     function openDatabase() {
-      return new Promise((resolve, reject) => {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
-          if (!db.objectStoreNames.contains('studyData')) db.createObjectStore('studyData');
-          if (!db.objectStoreNames.contains('textIndex')) db.createObjectStore('textIndex');
-          if (!db.objectStoreNames.contains('outlineCache')) db.createObjectStore('outlineCache');
-          if (!db.objectStoreNames.contains('renderDiskCache')) db.createObjectStore('renderDiskCache');
-          if (!db.objectStoreNames.contains('bookshelf')) db.createObjectStore('bookshelf');
-          if (!db.objectStoreNames.contains('lastFile')) db.createObjectStore('lastFile');
+          const tx = e.target.transaction;
+          for (const name of ['studyData', 'textIndex', 'outlineCache', 'bookshelf', 'lastFile', 'pdfBlobs', 'thumbs', 'pageSizes']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+          if (e.oldVersion >= 1 && e.oldVersion < 2) migrateV1Blobs(tx);
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          // Another tab upgrading the schema: let it proceed, reconnect on next call
+          db.onversionchange = () => {
+            db.close();
+            dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          dbPromise = null;
+          reject(req.error);
+        };
+        req.onblocked = () => console.warn('IndexedDB upgrade blocked by another open tab');
       });
+      return dbPromise;
     }
 
-    async function idbGet(storeName, key) {
+    function migrateV1Blobs(tx) {
+      const shelf = tx.objectStore('bookshelf');
+      const blobs = tx.objectStore('pdfBlobs');
+      shelf.openCursor().onsuccess = (ev) => {
+        const cursor = ev.target.result;
+        if (!cursor) return;
+        const entry = cursor.value;
+        if (entry && entry.blob) {
+          blobs.put(entry.blob, cursor.key);
+          const { blob, ...meta } = entry;
+          cursor.update(meta);
+        }
+        cursor.continue();
+      };
+      const lastFile = tx.objectStore('lastFile');
+      lastFile.get('recent').onsuccess = (ev) => {
+        const recent = ev.target.result;
+        if (recent && recent.blob) {
+          blobs.put(recent.blob, recent.fileKey);
+          lastFile.put({ fileKey: recent.fileKey, fileName: recent.fileName }, 'recent');
+        }
+      };
+    }
+
+    // Runs one request against a store and resolves with its result (or the fallback on error).
+    async function idbRequest(storeName, mode, makeRequest, fallback) {
       try {
         const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).get(key);
-          req.onsuccess = () => resolve(req.result ?? null);
-          req.onerror = () => resolve(null);
+        return await new Promise((resolve) => {
+          const tx = db.transaction(storeName, mode);
+          const req = makeRequest(tx.objectStore(storeName));
+          let result = fallback;
+          if (req) req.onsuccess = () => { result = req.result ?? fallback; };
+          tx.oncomplete = () => resolve(mode === 'readwrite' && !req ? true : result);
+          tx.onerror = () => resolve(fallback);
+          tx.onabort = () => resolve(fallback);
         });
       } catch {
-        return null;
+        return fallback;
       }
+    }
+
+    function idbGet(storeName, key) {
+      return idbRequest(storeName, 'readonly', (st) => st.get(key), null);
     }
 
     async function idbPut(storeName, key, value) {
-      try {
-        const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction(storeName, 'readwrite');
-          tx.objectStore(storeName).put(value, key);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-        });
-      } catch {
-        return false;
-      }
+      const ok = await idbRequest(storeName, 'readwrite', (st) => { st.put(value, key); }, false);
+      return ok === true;
     }
 
-    async function idbDelete(storeName, key) {
-      try {
-        const db = await openDatabase();
-        return new Promise((resolve) => {
-          const tx = db.transaction(storeName, 'readwrite');
-          tx.objectStore(storeName).delete(key);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-        });
-      } catch {
-        return false;
-      }
+    async function idbPutMany(storeName, records) {
+      if (!records.length) return true;
+      const ok = await idbRequest(storeName, 'readwrite', (st) => {
+        for (const [key, value] of records) st.put(value, key);
+      }, false);
+      return ok === true;
     }
 
-    async function idbGetAllValues(storeName) {
+    async function idbDelete(storeName, keyOrRange) {
+      const ok = await idbRequest(storeName, 'readwrite', (st) => { st.delete(keyOrRange); }, false);
+      return ok === true;
+    }
+
+    function idbGetAllValues(storeName) {
+      return idbRequest(storeName, 'readonly', (st) => st.getAll(), []);
+    }
+
+    function idbGetAllKeys(storeName) {
+      return idbRequest(storeName, 'readonly', (st) => st.getAllKeys(), []);
+    }
+
+    function idbCount(storeName, keyOrRange) {
+      return idbRequest(storeName, 'readonly', (st) => st.count(keyOrRange), 0);
+    }
+
+    // Returns [{ key, value }] for a key range, in one transaction.
+    async function idbGetRange(storeName, range) {
       try {
         const db = await openDatabase();
-        return new Promise((resolve) => {
+        return await new Promise((resolve) => {
           const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => resolve([]);
+          const st = tx.objectStore(storeName);
+          const keysReq = st.getAllKeys(range);
+          const valsReq = st.getAll(range);
+          tx.oncomplete = () => {
+            const keys = keysReq.result || [];
+            const vals = valsReq.result || [];
+            resolve(keys.map((key, i) => ({ key, value: vals[i] })));
+          };
+          tx.onerror = () => resolve([]);
+          tx.onabort = () => resolve([]);
         });
       } catch {
         return [];
@@ -1612,6 +1587,7 @@
         state.studyData.rightZoom = state.panes.right.zoom;
         await idbPut('studyData', state.fileKey, state.studyData);
 
+        // Update bookshelf metadata entry
         const existingBook = await idbGet('bookshelf', state.fileKey);
         if (existingBook) {
           existingBook.lastOpened = Date.now();
@@ -1623,27 +1599,34 @@
     }
 
     async function saveBookToShelf(fileKey, fileName, totalPages, blob) {
-      const canStoreBlob = blob && blob.size <= MAX_SHELF_BLOB_BYTES;
+      const existing = await idbGet('bookshelf', fileKey);
       const entry = {
+        ...(existing || {}),
         fileKey,
         fileName,
         totalPages,
         lastOpened: Date.now(),
         lastLeftPage: state.studyData.lastLeftPage || 1,
         lastRightPage: state.studyData.lastRightPage || 1,
-        blob: canStoreBlob ? blob : null,
       };
       await idbPut('bookshelf', fileKey, entry);
-      if (canStoreBlob) {
-        await idbPut('lastFile', 'recent', { fileKey, fileName, blob });
+
+      // The PDF bytes are written at most once per book: skip if already stored
+      // (always the case when the book was itself resumed from the shelf).
+      let hasBlob = (await idbCount('pdfBlobs', fileKey)) > 0;
+      if (!hasBlob && blob && blob.size <= MAX_SHELF_BLOB_BYTES) {
+        hasBlob = await idbPut('pdfBlobs', fileKey, blob);
+      }
+      if (hasBlob) {
+        await idbPut('lastFile', 'recent', { fileKey, fileName });
       }
       await refreshShelfBadge();
     }
 
     async function refreshShelfBadge() {
-      const books = await idbGetAllValues('bookshelf');
+      const count = await idbCount('bookshelf');
       const badge = document.getElementById('shelf-count-badge');
-      if (badge) badge.textContent = books.length;
+      if (badge) badge.textContent = count;
     }
 
     // ==================== TOAST NOTIFICATIONS ====================
@@ -1666,7 +1649,27 @@
     }
 
     // ==================== BUILT-IN 6-PAGE SAMPLE TEXTBOOK GENERATOR (pdf-lib) ====================
+    // pdf-lib (~500 KB) is only needed for the sample book, so it is fetched on first use
+    let pdfLibPromise = null;
+    function loadPdfLib() {
+      if (window.PDFLib) return Promise.resolve(window.PDFLib);
+      if (!pdfLibPromise) {
+        pdfLibPromise = new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = PDF_LIB_URL;
+          script.onload = () => resolve(window.PDFLib);
+          script.onerror = () => {
+            pdfLibPromise = null;
+            reject(new Error('Failed to load pdf-lib'));
+          };
+          document.head.appendChild(script);
+        });
+      }
+      return pdfLibPromise;
+    }
+
     async function buildSampleTextbookBlob() {
+      const PDFLib = await loadPdfLib();
       const { PDFDocument, StandardFonts, rgb, PDFName, PDFArray, PDFNumber, PDFString } = PDFLib;
       const pdfDoc = await PDFDocument.create();
       const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -1678,9 +1681,10 @@
         page.drawLine({ start: { x: 54, y: 700 }, end: { x: 558, y: 700 }, thickness: 0.75, color: rgb(0.82, 0.85, 0.9) });
       };
 
+      // Page 1 (Label: i) — Cover & Active-Recall Quick-Start Guide
       const p1 = pdfDoc.addPage([612, 792]);
-      addHeader(p1, 'CALCULUS & LINEAR ALGEBRA WORKBOOK', 'Printed Page i (Front Matter)  |  ScholarSplit Ultra Edition');
-      p1.drawText('Welcome to ScholarSplit Ultra', { x: 54, y: 665, size: 13, font: fontBold, color: rgb(0.24, 0.22, 0.72) });
+      addHeader(p1, 'CALCULUS & LINEAR ALGEBRA WORKBOOK', 'Printed Page i (Front Matter)  |  Active-Recall Split-Screen Edition');
+      p1.drawText('Welcome to ScholarSplit Pro', { x: 54, y: 665, size: 13, font: fontBold, color: rgb(0.24, 0.22, 0.72) });
       const introLines = [
         'This 6-page sample textbook includes embedded Roman page labels (i, ii), a clickable',
         'chapter outline, Theorems & Formulas, Problem Sets, and back-of-book Answer Keys:',
@@ -1699,6 +1703,7 @@
         p1.drawText(line, { x: 54, y: 635 - idx * 20, size: 10.5, font: fontRegular, color: rgb(0.18, 0.22, 0.28) });
       });
 
+      // Page 2 (Label: ii) — Table of Contents & Core Theorem / Formula Sheet
       const p2 = pdfDoc.addPage([612, 792]);
       addHeader(p2, 'Table of Contents & Core Theorem Sheet', 'Printed Page ii (Front Matter)');
       const tocLines = [
@@ -1723,6 +1728,7 @@
         p2.drawText(f, { x: 64, y: 514 - idx * 22, size: 10.5, font: fontRegular, color: rgb(0.15, 0.18, 0.25) });
       });
 
+      // Page 3 (Label: 1) — Chapter 1 Exercises
       const p3 = pdfDoc.addPage([612, 792]);
       addHeader(p3, 'Chapter 1: Derivatives & Chain Rule Exercises', 'Printed Book Page 1  |  Compare with Appendix A (Book Page 3) on Right Pane');
       const ch1 = [
@@ -1740,6 +1746,7 @@
         });
       });
 
+      // Page 4 (Label: 2) — Chapter 2 Exercises
       const p4 = pdfDoc.addPage([612, 792]);
       addHeader(p4, 'Chapter 2: Definite Integrals & Linear Algebra', 'Printed Book Page 2  |  Compare with Appendix B (Book Page 4) on Right Pane');
       const ch2 = [
@@ -1757,6 +1764,7 @@
         });
       });
 
+      // Page 5 (Label: 3) — Appendix A: Chapter 1 Answer Key
       const p5 = pdfDoc.addPage([612, 792]);
       addHeader(p5, 'Appendix A: Chapter 1 Answer Key', 'Printed Book Page 3  |  Worked Solutions for Derivatives & Chain Rule');
       const ans1 = [
@@ -1770,6 +1778,7 @@
         p5.drawText(a, { x: 64, y: 655 - idx * 44, size: 11.5, font: fontBold, color: rgb(0.06, 0.35, 0.24) });
       });
 
+      // Page 6 (Label: 4) — Appendix B: Chapter 2 Answer Key
       const p6 = pdfDoc.addPage([612, 792]);
       addHeader(p6, 'Appendix B: Chapter 2 Answer Key', 'Printed Book Page 4  |  Worked Solutions for Integrals & Linear Algebra');
       const ans2 = [
@@ -1783,6 +1792,7 @@
         p6.drawText(a, { x: 64, y: 655 - idx * 44, size: 11.5, font: fontBold, color: rgb(0.06, 0.35, 0.24) });
       });
 
+      // Native PDF PageLabels (pages 0..1 -> Roman 'r', pages 2..5 -> Decimal 'D')
       const pageLabelsDict = pdfDoc.context.obj({
         Nums: [
           PDFNumber.of(0), pdfDoc.context.obj({ S: PDFName.of('r') }),
@@ -1791,6 +1801,7 @@
       });
       pdfDoc.catalog.set(PDFName.of('PageLabels'), pageLabelsDict);
 
+      // Native PDF Outline
       const pages = pdfDoc.getPages();
       const makeDest = (pageObj) => {
         const arr = PDFArray.withContext(pdfDoc.context);
@@ -1876,18 +1887,98 @@
       return null;
     }
 
-    // ==================== STREAMING PDF LOADER ====================
+    // ==================== SHARED PDF.JS WORKER ====================
+    // Started at boot (see bootstrap), so the ~1 MB worker script is fetched and compiled before the
+    // first book is opened, and reused across books instead of being re-created per document.
+    function getSharedPdfWorker(pdfjsLib) {
+      if (!state.pdfWorker || state.pdfWorker.destroyed) {
+        state.pdfWorker = new pdfjsLib.PDFWorker({ name: 'scholarsplit-pdf' });
+      }
+      return state.pdfWorker;
+    }
+
+    // ==================== PAGE SIZES & SCROLL-ANCHORED RELAYOUT ====================
+    // Layout starts from page 1's size for every page. Real sizes arrive as pages are touched (render,
+    // indexer, background thumbnails) or all at once from the 'pageSizes' cache. A size change moves
+    // every page below it, so relayouts are coalesced per frame and keep the page under the top of
+    // each viewport fixed: mixed-size books (fold-outs, landscape tables) no longer jump while reading.
+    function notePageSize(pageNum, page) {
+      if (state.pageMeasured[pageNum]) return;
+      state.pageMeasured[pageNum] = 1;
+      state.measuredCount++;
+      const vp = page.getViewport({ scale: 1.0 });
+      if (Math.abs(vp.width - state.baseWidths[pageNum]) > 1 || Math.abs(vp.height - state.baseHeights[pageNum]) > 1) {
+        state.baseWidths[pageNum] = vp.width;
+        state.baseHeights[pageNum] = vp.height;
+        scheduleAnchoredRelayout();
+      }
+      if (state.measuredCount >= state.totalPages && !state.pageSizesSaved) {
+        state.pageSizesSaved = true;
+        idbPut('pageSizes', state.fileKey, { w: Array.from(state.baseWidths), h: Array.from(state.baseHeights) });
+      }
+    }
+
+    function scheduleAnchoredRelayout() {
+      if (state.relayoutPending) return;
+      state.relayoutPending = true;
+      requestAnimationFrame(() => {
+        state.relayoutPending = false;
+        if (!state.pdfDoc) return;
+        relayoutPaneKeepingAnchor('left');
+        relayoutPaneKeepingAnchor('right');
+      });
+    }
+
+    function relayoutPaneKeepingAnchor(paneId) {
+      const pane = state.panes[paneId];
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const oldTops = pane.cumulativeTops;
+      if (!oldTops) {
+        recomputePaneLayout(paneId);
+        return;
+      }
+      const top = container.scrollTop;
+      const anchorPage = findPageAtScrollY(paneId, top);
+      const oldStride = oldTops[anchorPage + 1] - oldTops[anchorPage];
+      const frac = oldStride > 0 ? (top - oldTops[anchorPage]) / oldStride : 0;
+
+      recomputePaneLayout(paneId);
+
+      const newTops = pane.cumulativeTops;
+      const newTop = newTops[anchorPage] + frac * (newTops[anchorPage + 1] - newTops[anchorPage]);
+      if (Math.abs(newTop - top) > 0.5) {
+        pane.lastScrollTop = newTop; // not a user scroll: keep velocity tracking unaffected
+        container.scrollTop = newTop;
+      }
+      updateVirtualizedPane(paneId, !pane.isScrolling);
+    }
+
+    // ==================== 1. STRICT ON-DEMAND STREAMING PDF LOADER ====================
     async function loadPdfBlob(fileOrBlob, fileName, isSample = false) {
       const t0 = performance.now();
       try {
         state.search.indexerSessionId++;
         state.search.indexerRunning = false;
-        if (state.search.worker) {
-          state.search.worker.terminate();
-          state.search.worker = null;
+        state.bgThumbSessionId++;
+
+        // Release the previous document (its pages, fonts and renderer worker). The shared
+        // pdf.js worker passed in via `worker:` is not owned by the document and stays warm.
+        const pdfjsLib = await window.pdfjsReady;
+        if (state.pdfDoc) {
+          const oldDoc = state.pdfDoc;
+          state.pdfDoc = null;
+          // pdf.js 4+: documents are torn down through their loading task. Never let a teardown
+          // failure block opening the next book.
+          try {
+            Promise.resolve(oldDoc.loadingTask.destroy()).catch(() => {});
+          } catch (err) {
+            console.warn('Previous document cleanup failed:', err);
+          }
         }
 
-        clearL1BitmapCache();
+        resetThumbnails();
+        clearBitmapCache();
+        state.firstPaintPromise = new Promise((resolve) => { state.firstPaintResolve = resolve; });
         if (state.activeBlobUrl) {
           URL.revokeObjectURL(state.activeBlobUrl);
         }
@@ -1897,17 +1988,18 @@
         const blobUrl = URL.createObjectURL(fileOrBlob);
         state.activeBlobUrl = blobUrl;
 
-        // Initialize 4-thread OffscreenCanvas Render Worker Pool
-        if (!state.renderPool) {
-          state.renderPool = new OffscreenRenderWorkerPool(4);
-        }
-        state.renderPool.init(blobUrl);
-
+        const { cdn } = window.PDFJS_CONFIG;
         const loadingTask = pdfjsLib.getDocument({
           url: blobUrl,
+          worker: getSharedPdfWorker(pdfjsLib),
           rangeChunkSize: 65536,
           disableAutoFetch: true,
           disableStream: false,
+          // Resources for non-embedded fonts, CJK encodings, JPEG2000/JBIG2 images and ICC colour
+          cMapUrl: `${cdn}/cmaps/`,
+          standardFontDataUrl: `${cdn}/standard_fonts/`,
+          wasmUrl: `${cdn}/wasm/`,
+          iccUrl: `${cdn}/iccs/`,
         });
 
         const pdfDoc = await loadingTask.promise;
@@ -1917,8 +2009,6 @@
 
         const lastMod = fileOrBlob.lastModified || 0;
         state.fileKey = `${fileName}_${fileOrBlob.size}_${lastMod}`;
-        state.l2DiskTileCount = await countL2TilesForBook(state.fileKey);
-        updateCacheTelemetry();
 
         // Lazy Page Sizing: Measure ONLY Page 1 upfront
         const firstPage = await pdfDoc.getPage(1);
@@ -1933,9 +2023,22 @@
         state.baseWidths.fill(defaultW);
         state.baseHeights.fill(defaultH);
         state.pageMeasured[1] = 1;
+        state.measuredCount = 1;
+        state.pageSizesSaved = false;
 
-        // Restore study data from IndexedDB
-        const savedStudy = await idbGet('studyData', state.fileKey);
+        // Restore study data, cached page sizes and persisted thumbnails from IndexedDB in parallel
+        const [savedStudy, savedSizes] = await Promise.all([
+          idbGet('studyData', state.fileKey),
+          idbGet('pageSizes', state.fileKey),
+          loadThumbnailsForBook(state.fileKey),
+        ]);
+        if (savedSizes && savedSizes.w?.length === state.totalPages + 1 && savedSizes.h?.length === state.totalPages + 1) {
+          state.baseWidths.set(savedSizes.w);
+          state.baseHeights.set(savedSizes.h);
+          state.pageMeasured.fill(1);
+          state.measuredCount = state.totalPages;
+          state.pageSizesSaved = true;
+        }
         if (savedStudy) {
           state.studyData = {
             pageOffset: savedStudy.pageOffset || 1,
@@ -1986,11 +2089,13 @@
 
         state.missedReviewIdx = -1;
 
+        // Extract Native Page Labels & Cached/Parsed Chapter Outline
         await Promise.all([
           extractNativePageLabels(pdfDoc),
           extractNativeOutline(pdfDoc, state.fileKey),
         ]);
 
+        // Update Header & Scratchpad UI
         document.getElementById('empty-state').classList.add('hidden');
         document.getElementById('doc-title-display').textContent = fileName;
         document.getElementById('page-offset-input').value = state.studyData.pageOffset;
@@ -2024,11 +2129,12 @@
         const loadMs = Math.round(performance.now() - t0);
         showToast(`Streamed ${state.totalPages} pages in ${loadMs}ms`, 'success');
 
+        // Persist book to IndexedDB Bookshelf
         saveBookToShelf(state.fileKey, fileName, state.totalPages, fileOrBlob);
 
-        // Start off-thread Trigram-Indexed Ctrl+F Search Worker (prioritizing active viewport pages)
-        const priorityStart = Math.min(state.studyData.lastLeftPage, state.studyData.lastRightPage);
-        initTrigramSearchWorker(blobUrl, priorityStart);
+        // Full-text search index: loads from cache, or builds during idle time after first paint.
+        // When it finishes, background thumbnail generation for the whole book takes over.
+        initFullTextSearchIndex();
       } catch (err) {
         console.error('PDF load failed:', err);
         showToast('Failed to load PDF file.', 'warn');
@@ -2056,6 +2162,7 @@
 
     async function extractNativeOutline(pdfDoc, fileKey) {
       state.outlineItems = [];
+      // Check IndexedDB outline cache first so 600-page nested outlines resolve in <5ms
       const cachedOutline = await idbGet('outlineCache', fileKey);
       if (Array.isArray(cachedOutline)) {
         state.outlineItems = cachedOutline;
@@ -2163,7 +2270,7 @@
         .join('');
     }
 
-    // ==================== 3. DOM VIRTUALIZATION, ZERO-COPY BLITTING & DIRECTIONAL LOOKAHEAD ====================
+    // ==================== 2. VELOCITY-GATED DOM VIRTUALIZATION & 0.4x DRAFT-FIRST ====================
     function recomputePaneLayout(paneId) {
       const pane = state.panes[paneId];
       const spacer = document.getElementById(`${paneId}-virtual-spacer`);
@@ -2194,9 +2301,10 @@
     function clearPaneMountedSlots(paneId) {
       const pane = state.panes[paneId];
       for (const [, slot] of pane.mountedSlots.entries()) {
-        if (slot.renderJob) {
-          try { slot.renderJob.cancel(); } catch {}
+        if (slot.renderTask) {
+          try { slot.renderTask.cancel(); } catch {}
         }
+        removeDetail(slot);
         if (slot.canvas) {
           slot.canvas.width = 0;
           slot.canvas.height = 0;
@@ -2217,18 +2325,6 @@
         else high = mid - 1;
       }
       return low;
-    }
-
-    function blitBitmapToSlot(slot, bitmap, zoom, tier) {
-      slot.canvas.width = bitmap.width;
-      slot.canvas.height = bitmap.height;
-      const ctx = slot.canvas.getContext('2d', { alpha: false });
-      ctx.drawImage(bitmap, 0, 0);
-      slot.renderTier = tier;
-      slot.renderedZoom = zoom;
-      if (tier === 'sharp') {
-        removeDraftBadge(slot);
-      }
     }
 
     function updateVirtualizedPane(paneId, settled = false) {
@@ -2252,12 +2348,13 @@
       const startPage = Math.max(1, firstVisible - OVERSCAN);
       const endPage = Math.min(state.totalPages, lastVisible + OVERSCAN);
 
-      // 1. Unmount off-screen slots, cancel in-flight worker jobs, and release GPU canvas memory
+      // 1. Unmount off-screen pages, cancel in-flight renderTasks, and free GPU canvas memory
       for (const [pageNum, slot] of pane.mountedSlots.entries()) {
         if (pageNum < startPage || pageNum > endPage) {
-          if (slot.renderJob) {
-            try { slot.renderJob.cancel(); } catch {}
+          if (slot.renderTask) {
+            try { slot.renderTask.cancel(); } catch {}
           }
+          removeDetail(slot);
           if (slot.canvas) {
             slot.canvas.width = 0;
             slot.canvas.height = 0;
@@ -2309,9 +2406,15 @@
             searchLayer,
             annoLayer,
             draftBadge: null,
-            renderJob: null,
-            renderTier: 'none', // 'none' | 'draft' | 'sharp'
-            renderedZoom: 0,
+            renderTask: null,       // in-flight draft pdf.js RenderTask
+            renderTier: 'none',     // what the canvas currently shows: 'none' | 'thumb' | 'draft' | 'sharp'
+            renderedZoom: 0,        // zoom the 'draft'/'sharp' content was rendered for
+            draftGen: 0,            // bumped to invalidate an in-flight draft
+            draftPending: false,
+            pendingSharpKey: null,  // bitmap cache key of the sharp render in flight for this slot
+            detail: null,           // high-zoom overlay: { canvas, zoom, x, y, w, h } in page CSS px
+            detailTask: null,
+            detailGen: 0,
             textLayerMounted: false,
           };
           pane.mountedSlots.set(pageNum, slot);
@@ -2324,28 +2427,40 @@
           slot.el.style.height = `${hPx}px`;
         }
 
-        // Tier L1: Check 48-page GPU ImageBitmap cache (<0.2ms instant blit!)
-        const l1Entry = getL1CachedBitmap(pageNum, pane.zoom);
-        if (l1Entry && (slot.renderTier !== 'sharp' || slot.renderedZoom !== pane.zoom)) {
-          if (slot.renderJob) {
-            try { slot.renderJob.cancel(); } catch {}
-            slot.renderJob = null;
+        const sharpIsCurrent = slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom;
+        if (!sharpIsCurrent) {
+          const cachedEntry = getCachedBitmap(pageNum, pane.zoom);
+          if (cachedEntry) {
+            // 1) Sharp bitmap already cached (rendered by the other pane or by prefetch): instant blit
+            blitSharpEntry(slot, cachedEntry, pane.zoom);
+          } else if (slot.renderTier === 'none') {
+            // 2) Nothing on the canvas yet. Cheapest first: a persisted thumbnail (no PDF work).
+            // Pages that already show something at another zoom keep it, CSS-stretched, until
+            // the sharp render lands, instead of paying for a throwaway draft render.
+            const paintedThumb = paintThumbPlaceholder(slot, pageNum);
+            if (!paintedThumb) {
+              const thumbExists = Boolean(state.thumbBlobs.get(pageNum));
+              if (highVelocityScrub || settled || slot.pendingSharpKey || thumbExists) {
+                // Fast scrub, or a sharp render / thumbnail decode is coming: label only, no draft
+                showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
+              } else if (!slot.draftPending) {
+                // 3) Scrolling at reading speed onto a never-seen page: quick low-res draft
+                renderDraftPass(paneId, pageNum, slot);
+              }
+            }
           }
-          blitBitmapToSlot(slot, l1Entry.bitmap, pane.zoom, 'sharp');
-        } else if (highVelocityScrub) {
-          // Velocity-Gated Scroll Skipping (>2.8 px/ms): Show page label placeholder without queuing worker jobs
-          if (slot.renderTier === 'none') {
-            showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
-          }
-        } else if (slot.renderedZoom !== pane.zoom || slot.renderTier === 'none') {
-          // Dispatch 0.4x draft pass to OffscreenCanvas Render Worker Pool
-          renderSlotViaWorkerPool(paneId, pageNum, slot, pane.zoom, 'draft');
         }
 
-        // When settled: upgrade to HiDPI sharp pass (checking L2 IndexedDB WebP disk cache first) & mount TextLayer
+        // 4) When settled, render crisp HiDPI straight away (deduplicated across panes) & mount TextLayer.
+        // No draft first: for vector-heavy textbook pages a draft costs nearly as much as the sharp pass.
         if (settled) {
-          if (slot.renderTier !== 'sharp' || slot.renderedZoom !== pane.zoom) {
-            renderSlotViaWorkerPool(paneId, pageNum, slot, pane.zoom, 'sharp');
+          if (!(slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom)) {
+            renderSharpPass(paneId, pageNum, slot, pane.zoom);
+          }
+          if (pageNeedsDetail(pageNum, pane.zoom)) {
+            renderDetailPass(paneId, pageNum, slot, pane.zoom);
+          } else if (slot.detail || slot.detailTask) {
+            removeDetail(slot);
           }
           if (!slot.textLayerMounted) {
             mountSlotTextLayer(paneId, pageNum, slot, pane.zoom);
@@ -2354,11 +2469,11 @@
       }
 
       if (settled) {
-        scheduleDirectionalLookahead(paneId);
+        scheduleIdleNeighborPrerender();
       }
     }
 
-    function showDraftBadge(slot, text = '0.4x draft') {
+    function showDraftBadge(slot, text = '0.4x preview') {
       if (!slot.draftBadge) {
         const b = document.createElement('div');
         b.className = 'draft-badge';
@@ -2375,52 +2490,88 @@
       }
     }
 
-    function updateLazyPageDimensions(paneId, pageNum, baseWidth, baseHeight) {
-      if (!state.pageMeasured[pageNum]) {
-        state.pageMeasured[pageNum] = 1;
-        if (Math.abs(baseWidth - state.baseWidths[pageNum]) > 1 || Math.abs(baseHeight - state.baseHeights[pageNum]) > 1) {
-          state.baseWidths[pageNum] = baseWidth;
-          state.baseHeights[pageNum] = baseHeight;
-          recomputePaneLayout(paneId);
-        }
+    function resolveFirstPaint() {
+      if (state.firstPaintResolve) {
+        state.firstPaintResolve();
+        state.firstPaintResolve = null;
       }
     }
 
-    // Deduplicated Sharp Renderer (L1 GPU -> L2 Disk WebP -> OffscreenCanvas Render Worker Pool)
-    function getOrRenderSharpBitmap(pageNum, zoom) {
-      const l1 = getL1CachedBitmap(pageNum, zoom);
-      if (l1) return Promise.resolve(l1);
+    function blitSharpEntry(slot, entry, zoom) {
+      // Invalidate any in-flight draft so it cannot overwrite the sharp image
+      slot.draftGen++;
+      slot.draftPending = false;
+      if (slot.renderTask) {
+        try { slot.renderTask.cancel(); } catch {}
+        slot.renderTask = null;
+      }
+      try {
+        slot.canvas.width = entry.width;
+        slot.canvas.height = entry.height;
+        const ctx = slot.canvas.getContext('2d', { alpha: false });
+        ctx.drawImage(entry.bitmap, 0, 0);
+      } catch {
+        // Bitmap was evicted (closed) between render and draw: leave tier unchanged so the
+        // next settled pass re-requests it.
+        return false;
+      }
+      slot.renderTier = 'sharp';
+      slot.renderedZoom = zoom;
+      removeDraftBadge(slot);
+      resolveFirstPaint();
+      return true;
+    }
 
-      const key = getCacheKey(pageNum, zoom);
+    // Measures a page's true size the first time it is touched (layout starts from page 1's size).
+    async function ensurePageMeasured(pageNum) {
+      if (state.pageMeasured[pageNum]) return;
+      const page = await state.pdfDoc.getPage(pageNum);
+      notePageSize(pageNum, page);
+    }
+
+    // Deduplicated HiDPI sharp renderer that produces an ImageBitmap shared across Left & Right panes
+    // (and with the idle prefetcher). Every sharp render also yields the page's thumbnail.
+    function getOrRenderSharpBitmap(pageNum, zoom) {
+      const cached = getCachedBitmap(pageNum, zoom);
+      if (cached) return Promise.resolve(cached);
+
+      const key = getBitmapCacheKey(pageNum, zoom);
       if (state.inflightSharpRenders.has(key)) {
         return state.inflightSharpRenders.get(key);
       }
 
+      const pdfDoc = state.pdfDoc;
       const promise = (async () => {
         try {
-          // Check L2 IndexedDB WebP disk cache (~2ms decode via createImageBitmap(blob))
-          const l2 = await getL2CachedWebpBitmap(pageNum, zoom);
-          if (l2) return l2;
+          const page = await pdfDoc.getPage(pageNum);
+          notePageSize(pageNum, page);
+          const viewport = page.getViewport({ scale: getSharpScale(pageNum, zoom) });
 
-          // Render off-thread in the 4-worker OffscreenCanvas pool & encode WebP blob for L2 disk cache
-          const effectiveScale = getEffectiveScale(zoom);
-          const job = state.renderPool.renderPage(pageNum, effectiveScale, true);
-          const res = await job.promise;
+          const offscreen = document.createElement('canvas');
+          offscreen.width = Math.max(1, Math.floor(viewport.width));
+          offscreen.height = Math.max(1, Math.floor(viewport.height));
 
-          putL1CachedBitmap(pageNum, zoom, res.bitmap);
-          if (res.webpBlob) {
-            putL2CachedWebpBlob(pageNum, zoom, res.webpBlob);
+          // Passing `canvas` (not a context) lets pdf.js rasterize in its renderer worker
+          await page.render({ canvas: offscreen, viewport, background: '#ffffff' }).promise;
+
+          if (typeof createImageBitmap !== 'function' || state.pdfDoc !== pdfDoc) {
+            offscreen.width = 0;
+            offscreen.height = 0;
+            return null;
           }
-
-          return {
-            bitmap: res.bitmap,
-            width: res.bitmap.width,
-            height: res.bitmap.height,
-            baseWidth: res.baseWidth,
-            baseHeight: res.baseHeight,
-          };
+          const bmp = await createImageBitmap(offscreen);
+          offscreen.width = 0;
+          offscreen.height = 0;
+          if (state.pdfDoc !== pdfDoc) {
+            bmp.close();
+            return null;
+          }
+          captureThumbnail(pageNum, bmp);
+          return putCachedBitmap(pageNum, zoom, bmp);
         } finally {
-          state.inflightSharpRenders.delete(key);
+          if (state.inflightSharpRenders.get(key) === promise) {
+            state.inflightSharpRenders.delete(key);
+          }
         }
       })();
 
@@ -2428,76 +2579,145 @@
       return promise;
     }
 
-    async function renderSlotViaWorkerPool(paneId, pageNum, slot, zoom, tier) {
-      if (slot.renderJob) {
-        try { slot.renderJob.cancel(); } catch {}
-        slot.renderJob = null;
-      }
-
-      slot.renderTier = tier;
-      slot.renderedZoom = zoom;
-
-      if (tier === 'draft') {
-        showDraftBadge(slot, '0.4x draft');
-        const job = state.renderPool.renderPage(pageNum, DRAFT_SCALE, false);
-        slot.renderJob = job;
-
-        try {
-          const res = await job.promise;
-          slot.renderJob = null;
-
-          if (!state.panes[paneId].mountedSlots.has(pageNum)) {
-            try { res.bitmap.close(); } catch {}
-            return;
-          }
-
-          updateLazyPageDimensions(paneId, pageNum, res.baseWidth, res.baseHeight);
-
-          // Only blit draft if a sharp pass hasn't already landed
-          if (slot.renderTier === 'draft') {
-            blitBitmapToSlot(slot, res.bitmap, zoom, 'draft');
-          }
-          try { res.bitmap.close(); } catch {}
-        } catch (err) {
-          if (err?.name !== 'RenderingCancelledException') {
-            console.warn(`Worker draft render error p.${pageNum}:`, err);
-          }
-        }
-        return;
-      }
-
-      // Tier === 'sharp': L1 GPU -> L2 WebP Disk -> OffscreenCanvas Worker Pool
+    async function renderDraftPass(paneId, pageNum, slot) {
+      const gen = ++slot.draftGen;
+      slot.draftPending = true;
+      showDraftBadge(slot, '0.4x preview');
       try {
-        const entry = await getOrRenderSharpBitmap(pageNum, zoom);
-        if (!entry || !state.panes[paneId].mountedSlots.has(pageNum)) return;
+        const page = await state.pdfDoc.getPage(pageNum);
+        await ensurePageMeasured(pageNum);
+        // Abort if unmounted, superseded, or something better already painted
+        if (gen !== slot.draftGen || !slot.el.isConnected || slot.renderTier !== 'none') return;
 
-        if (entry.baseWidth && entry.baseHeight) {
-          updateLazyPageDimensions(paneId, pageNum, entry.baseWidth, entry.baseHeight);
-        }
+        const viewport = page.getViewport({ scale: DRAFT_SCALE });
+        const canvas = slot.canvas;
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
 
-        blitBitmapToSlot(slot, entry.bitmap, zoom, 'sharp');
+        slot.renderTier = 'draft';
+        slot.renderedZoom = state.panes[paneId].zoom;
+        const renderTask = page.render({ canvas, viewport, background: '#ffffff' });
+        slot.renderTask = renderTask;
+        await renderTask.promise;
+        if (slot.renderTask === renderTask) slot.renderTask = null;
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException') {
-          console.warn(`Worker sharp render error p.${pageNum}:`, err);
+          console.warn(`Draft render error p.${pageNum}:`, err);
         }
+      } finally {
+        if (gen === slot.draftGen) slot.draftPending = false;
       }
     }
 
-    // Directional Predictive Lookahead: Proactively renders next 2 pages in active scroll direction
-    function scheduleDirectionalLookahead(paneId) {
-      if (!state.pdfDoc || !state.renderPool) return;
-      const pane = state.panes[paneId];
-      if (pane.isScrolling) return;
+    async function renderSharpPass(paneId, pageNum, slot, zoom) {
+      const key = getBitmapCacheKey(pageNum, zoom);
+      if (slot.pendingSharpKey === key) return;
+      slot.pendingSharpKey = key;
+      if (slot.renderTier === 'none') showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
+      try {
+        // Measure before rendering so the bitmap is drawn synchronously once it arrives
+        // (no await between cache insert and draw, so it cannot be evicted in between).
+        await ensurePageMeasured(pageNum);
+        const entry = await getOrRenderSharpBitmap(pageNum, zoom);
+        if (!entry || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
+        blitSharpEntry(slot, entry, zoom);
+      } catch (err) {
+        if (err?.name !== 'RenderingCancelledException') {
+          console.warn(`Sharp render error p.${pageNum}:`, err);
+        }
+      } finally {
+        if (slot.pendingSharpKey === key) slot.pendingSharpKey = null;
+      }
+    }
 
-      const dir = pane.scrollDirection || 1;
-      const p = pane.currentPage;
-      const targets = [p + dir, p + dir * 2, p - dir].filter(
-        (pg) => pg >= 1 && pg <= state.totalPages
-      );
+    // ==================== HIGH-ZOOM VISIBLE-REGION DETAIL RENDERING ====================
+    // Renders only the part of the page inside the viewport (+ DETAIL_MARGIN_PX) at full zoom x DPR,
+    // over the capped full-page base image. Re-rendered when scrolling settles outside the covered
+    // area or the zoom changes; positioned in % so it stays aligned while a zoom gesture stretches it.
+    function removeDetail(slot) {
+      slot.detailGen++;
+      if (slot.detailTask) {
+        try { slot.detailTask.cancel(); } catch {}
+        slot.detailTask = null;
+      }
+      if (slot.detail) {
+        slot.detail.canvas.remove();
+        slot.detail.canvas.width = 0;
+        slot.detail.canvas.height = 0;
+        slot.detail = null;
+      }
+    }
 
-      for (const targetPage of targets) {
-        if (getL1CachedBitmap(targetPage, pane.zoom)) continue;
-        getOrRenderSharpBitmap(targetPage, pane.zoom).catch(() => {});
+    async function renderDetailPass(paneId, pageNum, slot, zoom) {
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const cRect = container.getBoundingClientRect();
+      const sRect = slot.el.getBoundingClientRect();
+      const pageW = sRect.width;
+      const pageH = sRect.height;
+      // Visible part of the page, in page-local CSS px
+      const vx0 = Math.max(cRect.left, sRect.left) - sRect.left;
+      const vy0 = Math.max(cRect.top, sRect.top) - sRect.top;
+      const vx1 = Math.min(cRect.right, sRect.right) - sRect.left;
+      const vy1 = Math.min(cRect.bottom, sRect.bottom) - sRect.top;
+      if (vx1 <= vx0 || vy1 <= vy0 || pageW <= 0 || pageH <= 0) {
+        removeDetail(slot);
+        return;
+      }
+      const d = slot.detail;
+      if (d && d.zoom === zoom && d.x <= vx0 && d.y <= vy0 && d.x + d.w >= vx1 && d.y + d.h >= vy1) return;
+      // Same region already rendering at this zoom
+      if (slot.detailTask && slot.detailPendingZoom === zoom &&
+          slot.detailPendingRect.x <= vx0 && slot.detailPendingRect.y <= vy0 &&
+          slot.detailPendingRect.x + slot.detailPendingRect.w >= vx1 && slot.detailPendingRect.y + slot.detailPendingRect.h >= vy1) return;
+
+      const x = Math.max(0, Math.floor(vx0 - DETAIL_MARGIN_PX));
+      const y = Math.max(0, Math.floor(vy0 - DETAIL_MARGIN_PX));
+      const w = Math.min(pageW, Math.ceil(vx1 + DETAIL_MARGIN_PX)) - x;
+      const h = Math.min(pageH, Math.ceil(vy1 + DETAIL_MARGIN_PX)) - y;
+      const dpr = getRenderDpr();
+
+      const gen = ++slot.detailGen;
+      if (slot.detailTask) {
+        try { slot.detailTask.cancel(); } catch {}
+        slot.detailTask = null;
+      }
+      const pdfDoc = state.pdfDoc;
+      let canvas = null;
+      try {
+        const page = await pdfDoc.getPage(pageNum);
+        if (gen !== slot.detailGen || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
+        // Scale from the slot's real CSS width so the overlay matches the base image exactly
+        const scale = (pageW / state.baseWidths[pageNum]) * dpr;
+        const viewport = page.getViewport({ scale, offsetX: -x * dpr, offsetY: -y * dpr });
+        canvas = document.createElement('canvas');
+        canvas.className = 'detail-canvas';
+        canvas.width = Math.max(1, Math.round(w * dpr));
+        canvas.height = Math.max(1, Math.round(h * dpr));
+        const task = page.render({ canvas, viewport, background: '#ffffff' });
+        slot.detailTask = task;
+        slot.detailPendingZoom = zoom;
+        slot.detailPendingRect = { x, y, w, h };
+        await task.promise;
+        if (slot.detailTask === task) slot.detailTask = null;
+        if (gen !== slot.detailGen || !slot.el.isConnected) {
+          canvas.width = 0;
+          return;
+        }
+        canvas.style.left = `${(x / pageW) * 100}%`;
+        canvas.style.top = `${(y / pageH) * 100}%`;
+        canvas.style.width = `${(w / pageW) * 100}%`;
+        canvas.style.height = `${(h / pageH) * 100}%`;
+        if (slot.detail) {
+          slot.detail.canvas.remove();
+          slot.detail.canvas.width = 0;
+        }
+        slot.el.insertBefore(canvas, slot.textLayer);
+        slot.detail = { canvas, zoom, x, y, w, h };
+      } catch (err) {
+        if (canvas) canvas.width = 0;
+        if (err?.name !== 'RenderingCancelledException' && pdfDoc === state.pdfDoc) {
+          console.warn(`Detail render error p.${pageNum}:`, err);
+        }
       }
     }
 
@@ -2505,21 +2725,107 @@
     async function mountSlotTextLayer(paneId, pageNum, slot, zoom) {
       if (slot.textLayerMounted) return;
       slot.textLayerMounted = true;
+      const pdfDoc = state.pdfDoc;
       try {
-        const page = await state.pdfDoc.getPage(pageNum);
+        const page = await pdfDoc.getPage(pageNum);
         if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
         const viewport = page.getViewport({ scale: zoom });
-        slot.textLayer.innerHTML = '';
-        slot.textLayer.style.setProperty('--scale-factor', zoom);
         const textContent = await page.getTextContent();
-        if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
-        await pdfjsLib.renderTextLayer({
-          textContentSource: textContent,
-          container: slot.textLayer,
-          viewport,
-          textDivs: [],
-        }).promise;
-      } catch {}
+        if (!slot.el.isConnected || state.panes[paneId].zoom !== zoom || !slot.textLayerMounted) return;
+        slot.textLayer.innerHTML = '';
+        slot.textLayer.style.setProperty('--total-scale-factor', zoom);
+        const textLayer = new pdfjsLib.TextLayer({ textContentSource: textContent, container: slot.textLayer, viewport });
+        await textLayer.render();
+      } catch (err) {
+        // Errors from a document that has since been closed are expected; report the rest
+        if (pdfDoc === state.pdfDoc) console.warn(`Text layer error p.${pageNum}:`, err);
+      }
+    }
+
+    // ==================== DIRECTION-AWARE IDLE PREFETCH ====================
+    // After scrolling settles, pre-renders sharp bitmaps for the pages just beyond the mounted
+    // window: PREFETCH_AHEAD in the direction of travel, PREFETCH_BEHIND the other way. One page
+    // per idle slice; stops the moment either pane scrolls again. Bounded by the cache budget so
+    // prefetching never evicts the pages on screen.
+    const runWhenIdle = window.requestIdleCallback
+      ? (cb) => window.requestIdleCallback(cb, { timeout: 500 })
+      : (cb) => setTimeout(cb, 120);
+
+    function activePaneIds() {
+      return state.viewMode === 'single' ? ['left'] : ['left', 'right'];
+    }
+
+    function anyPaneScrolling() {
+      return activePaneIds().some((id) => state.panes[id].isScrolling);
+    }
+
+    function getVisiblePageRange(paneId) {
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const top = container.scrollTop;
+      return {
+        first: findPageAtScrollY(paneId, Math.max(0, top)),
+        last: findPageAtScrollY(paneId, top + container.clientHeight),
+      };
+    }
+
+    function buildPrefetchQueue() {
+      const ahead = [];
+      const behind = [];
+      const seen = new Set();
+      let visibleBytes = 0;
+      let perPageBytes = 0;
+
+      for (const paneId of activePaneIds()) {
+        const pane = state.panes[paneId];
+        if (!pane.cumulativeTops) continue;
+        const { first, last } = getVisiblePageRange(paneId);
+        for (let p = Math.max(1, first - OVERSCAN); p <= Math.min(state.totalPages, last + OVERSCAN); p++) {
+          visibleBytes += estimatePageBitmapBytes(p, pane.zoom);
+        }
+        perPageBytes = Math.max(perPageBytes, estimatePageBitmapBytes(pane.currentPage, pane.zoom));
+
+        const fwdStart = last + OVERSCAN + 1;
+        const backStart = first - OVERSCAN - 1;
+        const [aheadStart, behindStart] = pane.scrollDir >= 0 ? [fwdStart, backStart] : [backStart, fwdStart];
+        const step = pane.scrollDir >= 0 ? 1 : -1;
+        for (let i = 0; i < PREFETCH_AHEAD; i++) ahead.push({ pageNum: aheadStart + step * i, zoom: pane.zoom });
+        for (let i = 0; i < PREFETCH_BEHIND; i++) behind.push({ pageNum: behindStart - step * i, zoom: pane.zoom });
+      }
+
+      // Room left in the cache once the mounted pages are accounted for
+      const room = perPageBytes > 0 ? Math.floor((BITMAP_CACHE_BUDGET_BYTES - visibleBytes) / perPageBytes) : 0;
+      const queue = [];
+      for (const item of [...ahead, ...behind]) {
+        if (queue.length >= room) break;
+        if (item.pageNum < 1 || item.pageNum > state.totalPages) continue;
+        const key = getBitmapCacheKey(item.pageNum, item.zoom);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        queue.push(item);
+      }
+      return queue;
+    }
+
+    let prefetchRunId = 0;
+    function scheduleIdleNeighborPrerender() {
+      if (!state.pdfDoc) return;
+      const runId = ++prefetchRunId; // a newer settle supersedes any running prefetch loop
+      const pdfDoc = state.pdfDoc;
+      const stillValid = () => runId === prefetchRunId && state.pdfDoc === pdfDoc && !anyPaneScrolling();
+
+      runWhenIdle(async () => {
+        if (!stillValid()) return;
+        const queue = buildPrefetchQueue();
+        for (const item of queue) {
+          if (!stillValid()) return;
+          // has() rather than getCachedBitmap(): checking must not refresh LRU order
+          if (state.bitmapCache.has(getBitmapCacheKey(item.pageNum, item.zoom))) continue;
+          try {
+            await getOrRenderSharpBitmap(item.pageNum, item.zoom);
+          } catch {}
+          await new Promise((resolve) => runWhenIdle(resolve));
+        }
+      });
     }
 
     function handlePaneScroll(paneId) {
@@ -2530,11 +2836,9 @@
 
       if (pane.lastScrollTime > 0) {
         const dt = Math.max(1, now - pane.lastScrollTime);
-        const deltaY = currentTop - pane.lastScrollTop;
-        if (Math.abs(deltaY) > 1) {
-          pane.scrollDirection = deltaY > 0 ? 1 : -1;
-        }
-        pane.scrollVelocity = Math.abs(deltaY) / dt;
+        const delta = currentTop - pane.lastScrollTop;
+        pane.scrollVelocity = Math.abs(delta) / dt;
+        if (Math.abs(delta) > 2) pane.scrollDir = delta > 0 ? 1 : -1;
       }
       pane.lastScrollTop = currentTop;
       pane.lastScrollTime = now;
@@ -2545,7 +2849,7 @@
         pane.isScrolling = false;
         pane.scrollVelocity = 0;
         updateVirtualizedPane(paneId, true);
-      }, 115);
+      }, 120);
 
       if (!pane.rafPending) {
         pane.rafPending = true;
@@ -2573,7 +2877,6 @@
       if (!state.pdfDoc) return;
       const clamped = Math.max(1, Math.min(state.totalPages, parseInt(targetPage, 10) || 1));
       const pane = state.panes[paneId];
-      pane.scrollDirection = clamped >= pane.currentPage ? 1 : -1;
       pane.currentPage = clamped;
       pane.scrollVelocity = 0;
       syncPanePageIndicators(paneId);
@@ -2582,353 +2885,316 @@
       const targetTop = Math.max(0, pane.cumulativeTops[clamped] - PAGE_GAP);
       container.scrollTo({ top: targetTop, behavior });
 
-      updateVirtualizedPane(paneId, false);
+      // Instant jumps land immediately: go straight to sharp rendering (no draft pass).
+      // Smooth jumps animate through intermediate pages, so treat them as scrolling.
+      const instant = behavior !== 'smooth';
+      updateVirtualizedPane(paneId, instant);
+      if (instant) return;
       clearTimeout(pane.scrollIdleTimer);
       pane.scrollIdleTimer = setTimeout(() => {
         pane.isScrolling = false;
         updateVirtualizedPane(paneId, true);
-      }, 115);
+      }, 120);
     }
 
-    function setPaneZoom(paneId, newZoom, propagateSync = true) {
+    // Zooms a pane keeping the document point under `anchor` ({x, y} in container px; default: the
+    // viewport centre) fixed on screen. Already-painted pages stay up, CSS-stretched, until the
+    // settled pass re-renders them sharp, so this is cheap enough to call every frame of a pinch.
+    function setPaneZoom(paneId, newZoom, propagateSync = true, anchor = null) {
       if (!state.pdfDoc) return;
-      const clampedZoom = Math.max(0.4, Math.min(2.6, +newZoom.toFixed(2)));
-      const applyZoom = (id) => {
+      const clampedZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, +newZoom.toFixed(2)));
+      const applyZoom = (id, anchorPt) => {
         const pane = state.panes[id];
-        const anchorPage = pane.currentPage;
+        const oldZoom = pane.zoom;
+        if (clampedZoom === oldZoom || !pane.cumulativeTops) return;
+        const container = document.getElementById(`${id}-scroll-container`);
+        const spacer = document.getElementById(`${id}-virtual-spacer`);
+        const ax = anchorPt ? anchorPt.x : container.clientWidth / 2;
+        const ay = anchorPt ? anchorPt.y : container.clientHeight / 2;
+
+        // Anchor as (page, fraction of that page's height) and offset from the page column centre
+        const docY = container.scrollTop + ay;
+        const anchorPage = findPageAtScrollY(id, docY);
+        const fracY = (docY - pane.cumulativeTops[anchorPage]) / (state.baseHeights[anchorPage] * oldZoom);
+        const oldCentreX = Math.max(spacer.offsetWidth, container.clientWidth) / 2;
+        const relX = (container.scrollLeft + ax - oldCentreX) / oldZoom;
+
         pane.zoom = clampedZoom;
         for (const [, slot] of pane.mountedSlots.entries()) {
           slot.textLayerMounted = false;
           slot.textLayer.innerHTML = '';
         }
         recomputePaneLayout(id);
-        const container = document.getElementById(`${id}-scroll-container`);
-        container.scrollTop = Math.max(0, pane.cumulativeTops[anchorPage] - PAGE_GAP);
+
+        const newDocY = pane.cumulativeTops[anchorPage] + fracY * state.baseHeights[anchorPage] * clampedZoom;
+        const newCentreX = Math.max(spacer.offsetWidth, container.clientWidth) / 2;
+        container.scrollTop = Math.max(0, newDocY - ay);
+        container.scrollLeft = Math.max(0, newCentreX + relX * clampedZoom - ax);
+        // Programmatic scroll: don't let it register as a fast user scrub
+        pane.lastScrollTop = container.scrollTop;
+        pane.lastScrollTime = performance.now();
+        pane.isScrolling = true;
+
         updateVirtualizedPane(id, false);
         clearTimeout(pane.scrollIdleTimer);
-        pane.scrollIdleTimer = setTimeout(() => updateVirtualizedPane(id, true), 115);
+        pane.scrollIdleTimer = setTimeout(() => {
+          pane.isScrolling = false;
+          pane.scrollVelocity = 0;
+          updateVirtualizedPane(id, true);
+        }, 120);
       };
 
-      applyZoom(paneId);
+      applyZoom(paneId, anchor);
       if (propagateSync && state.syncZoom) {
         const other = paneId === 'left' ? 'right' : 'left';
-        applyZoom(other);
+        applyZoom(other, null);
       }
       scheduleSaveStudyData();
     }
 
-    // ==================== 4. OFF-THREAD TRIGRAM-INDEXED CTRL+F SEARCH WORKER ====================
-    function createTrigramSearchWorker() {
-      const workerCode = `
-        importScripts('${PDFJS_CDN_BASE}/pdf.min.js');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = '${PDFJS_CDN_BASE}/pdf.worker.min.js';
+    // ==================== PINCH & CTRL+WHEEL ZOOM ====================
+    // Trackpad pinch arrives as ctrl+wheel (Chrome, Edge, Firefox), as gesture* events (Safari on
+    // macOS/iOS), or as two-finger touches (Android). All feed one per-frame zoom request.
+    function initZoomGestures(paneId) {
+      const container = document.getElementById(`${paneId}-scroll-container`);
+      const pane = state.panes[paneId];
+      const clamp = (z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+      const anchorFrom = (clientX, clientY) => {
+        const r = container.getBoundingClientRect();
+        return { x: clientX - r.left, y: clientY - r.top };
+      };
 
-        let cancelled = false;
-        let totalPages = 0;
-        let pageTexts = [];
-        let pageLowerTexts = [];
-        let indexedFlags = null;
+      let target = null;
+      let targetAnchor = null;
+      let frame = 0;
+      const requestZoom = (z, anchor) => {
+        target = clamp(z);
+        targetAnchor = anchor;
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          setPaneZoom(paneId, target, true, targetAnchor);
+        });
+      };
 
-        // Trigram Posting Index: Map<uint24_trigram_code, Uint32Array_sorted_pages>
-        const trigramPostings = new Map();
+      // Float accumulator so many tiny pinch deltas are not lost to 0.01 rounding
+      let wheelZoom = null;
+      let wheelResetTimer = null;
+      container.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey || !state.pdfDoc) return;
+        e.preventDefault(); // stop browser page zoom
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
+        const delta = Math.max(-WHEEL_ZOOM_MAX_DELTA, Math.min(WHEEL_ZOOM_MAX_DELTA, e.deltaY * unit));
+        if (wheelZoom === null) wheelZoom = pane.zoom;
+        wheelZoom = clamp(wheelZoom * Math.exp(-delta * WHEEL_ZOOM_SPEED));
+        clearTimeout(wheelResetTimer);
+        wheelResetTimer = setTimeout(() => { wheelZoom = null; }, 250);
+        requestZoom(wheelZoom, anchorFrom(e.clientX, e.clientY));
+      }, { passive: false });
 
-        function trigramCode(s, i) {
-          return ((s.charCodeAt(i) & 0xff) << 16) |
-                 ((s.charCodeAt(i + 1) & 0xff) << 8) |
-                 (s.charCodeAt(i + 2) & 0xff);
-        }
+      let gestureStartZoom = null;
+      container.addEventListener('gesturestart', (e) => {
+        e.preventDefault();
+        gestureStartZoom = pane.zoom;
+      });
+      container.addEventListener('gesturechange', (e) => {
+        e.preventDefault();
+        if (gestureStartZoom === null || !state.pdfDoc) return;
+        requestZoom(gestureStartZoom * e.scale, anchorFrom(e.clientX, e.clientY));
+      });
+      container.addEventListener('gestureend', (e) => {
+        e.preventDefault();
+        gestureStartZoom = null;
+      });
 
-        function indexPageTrigrams(pageNum, lowerText) {
-          if (!lowerText || lowerText.length < 3) return;
-          const seenOnPage = new Set();
-          for (let i = 0; i <= lowerText.length - 3; i++) {
-            const code = trigramCode(lowerText, i);
-            if (!seenOnPage.has(code)) {
-              seenOnPage.add(code);
-              let arr = trigramPostings.get(code);
-              if (!arr) {
-                trigramPostings.set(code, [pageNum]);
-              } else {
-                arr.push(pageNum);
-              }
-            }
-          }
-        }
-
-        function finalizeTrigramArrays() {
-          for (const [code, list] of trigramPostings.entries()) {
-            if (Array.isArray(list)) {
-              list.sort((a, b) => a - b);
-              trigramPostings.set(code, new Uint32Array(list));
-            }
-          }
-        }
-
-        function intersectSortedPages(a, b) {
-          const out = [];
-          let i = 0, j = 0;
-          while (i < a.length && j < b.length) {
-            if (a[i] === b[j]) {
-              out.push(a[i]);
-              i++;
-              j++;
-            } else if (a[i] < b[j]) {
-              i++;
-            } else {
-              j++;
-            }
-          }
-          return out;
-        }
-
-        function getCandidatePages(lowerQuery) {
-          if (lowerQuery.length < 3) {
-            const all = [];
-            for (let p = 1; p <= totalPages; p++) {
-              if (indexedFlags && indexedFlags[p] === 1) all.push(p);
-            }
-            return all;
-          }
-
-          let candidates = null;
-          for (let i = 0; i <= lowerQuery.length - 3; i++) {
-            const code = trigramCode(lowerQuery, i);
-            const posting = trigramPostings.get(code);
-            if (!posting || posting.length === 0) {
-              return [];
-            }
-            if (candidates === null) {
-              candidates = Array.from(posting);
-            } else {
-              candidates = intersectSortedPages(candidates, posting);
-              if (candidates.length === 0) return [];
-            }
-          }
-          return candidates || [];
-        }
-
-        function runQuery({ queryId, query, caseSensitive, wholeWord }) {
-          const t0 = performance.now();
-          if (!query || totalPages === 0) {
-            self.postMessage({
-              type: 'results',
-              queryId,
-              totalMatches: 0,
-              matches: [],
-              elapsedMs: +(performance.now() - t0).toFixed(2),
-            });
-            return;
-          }
-
-          const escaped = query.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
-          const pattern = wholeWord ? '\\\\b' + escaped + '\\\\b' : escaped;
-          const regex = new RegExp(pattern, caseSensitive ? 'g' : 'gi');
-          const lowerQuery = query.toLowerCase();
-
-          const candidates = getCandidatePages(lowerQuery);
-          const matches = [];
-          let totalMatches = 0;
-
-          for (let idx = 0; idx < candidates.length; idx++) {
-            const p = candidates[idx];
-            const text = pageTexts[p];
-            if (!text) continue;
-
-            regex.lastIndex = 0;
-            let m;
-            let pageMatchIndex = 0;
-            while ((m = regex.exec(text)) !== null) {
-              if (m[0].length === 0) {
-                regex.lastIndex++;
-                continue;
-              }
-              totalMatches++;
-              if (matches.length < 200) {
-                const start = Math.max(0, m.index - 32);
-                const end = Math.min(text.length, m.index + m[0].length + 40);
-                matches.push({
-                  page: p,
-                  matchIndexOnPage: pageMatchIndex,
-                  snippetBefore: (start > 0 ? '…' : '') + text.slice(start, m.index),
-                  snippetMatch: m[0],
-                  snippetAfter: text.slice(m.index + m[0].length, end) + (end < text.length ? '…' : ''),
-                });
-              }
-              pageMatchIndex++;
-            }
-          }
-
-          self.postMessage({
-            type: 'results',
-            queryId,
-            totalMatches,
-            matches,
-            elapsedMs: +(performance.now() - t0).toFixed(2),
-          });
-        }
-
-        self.onmessage = async (e) => {
-          const msg = e.data;
-          if (msg.type === 'cancel') {
-            cancelled = true;
-            return;
-          }
-
-          if (msg.type === 'query') {
-            runQuery(msg);
-            return;
-          }
-
-          if (msg.type === 'loadCached') {
-            cancelled = false;
-            pageTexts = msg.pageTexts;
-            totalPages = pageTexts.length - 1;
-            pageLowerTexts = new Array(totalPages + 1);
-            indexedFlags = new Uint8Array(totalPages + 1);
-            trigramPostings.clear();
-
-            for (let p = 1; p <= totalPages; p++) {
-              const lower = (pageTexts[p] || '').toLowerCase();
-              pageLowerTexts[p] = lower;
-              indexedFlags[p] = 1;
-              indexPageTrigrams(p, lower);
-            }
-            finalizeTrigramArrays();
-            self.postMessage({ type: 'done', total: totalPages, fromCache: true });
-            return;
-          }
-
-          if (msg.type === 'start') {
-            cancelled = false;
-            try {
-              const loadingTask = pdfjsLib.getDocument({
-                url: msg.blobUrl,
-                rangeChunkSize: 65536,
-                disableAutoFetch: true,
-              });
-              const pdfDoc = await loadingTask.promise;
-              totalPages = pdfDoc.numPages;
-              pageTexts = new Array(totalPages + 1).fill('');
-              pageLowerTexts = new Array(totalPages + 1).fill('');
-              indexedFlags = new Uint8Array(totalPages + 1);
-              trigramPostings.clear();
-
-              // Build priority page order radiating outward from active viewport page
-              const priorityPage = Math.max(1, Math.min(totalPages, msg.priorityPage || 1));
-              const order = [priorityPage];
-              for (let offset = 1; offset <= totalPages; offset++) {
-                if (priorityPage + offset <= totalPages) order.push(priorityPage + offset);
-                if (priorityPage - offset >= 1) order.push(priorityPage - offset);
-              }
-
-              let indexedCount = 0;
-              const BATCH_SIZE = 8;
-              for (let i = 0; i < order.length; i += BATCH_SIZE) {
-                if (cancelled) return;
-                const slice = order.slice(i, i + BATCH_SIZE);
-
-                await Promise.all(
-                  slice.map(async (p) => {
-                    if (cancelled) return;
-                    try {
-                      const page = await pdfDoc.getPage(p);
-                      const tc = await page.getTextContent();
-                      const text = tc.items.map((it) => it.str).join(' ');
-                      const lower = text.toLowerCase();
-                      pageTexts[p] = text;
-                      pageLowerTexts[p] = lower;
-                      indexedFlags[p] = 1;
-                      indexPageTrigrams(p, lower);
-                    } catch {
-                      indexedFlags[p] = 1;
-                    }
-                    indexedCount++;
-                  })
-                );
-
-                self.postMessage({
-                  type: 'progress',
-                  indexedCount,
-                  total: totalPages,
-                });
-              }
-
-              if (!cancelled) {
-                finalizeTrigramArrays();
-                self.postMessage({
-                  type: 'done',
-                  total: totalPages,
-                  pageTexts,
-                  fromCache: false,
-                });
-              }
-            } catch (err) {
-              self.postMessage({ type: 'error', message: String(err) });
-            }
-          }
-        };
-      `;
-      const workerBlob = new Blob([workerCode], { type: 'application/javascript' });
-      const workerUrl = URL.createObjectURL(workerBlob);
-      const worker = new Worker(workerUrl);
-      URL.revokeObjectURL(workerUrl);
-      return worker;
+      if (!('ongesturestart' in window)) {
+        let pinch = null;
+        const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+        container.addEventListener('touchstart', (e) => {
+          if (e.touches.length === 2) pinch = { d0: dist(e.touches) || 1, z0: pane.zoom };
+        }, { passive: true });
+        container.addEventListener('touchmove', (e) => {
+          if (!pinch || e.touches.length !== 2 || !state.pdfDoc) return;
+          e.preventDefault();
+          const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+          const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+          requestZoom((pinch.z0 * dist(e.touches)) / pinch.d0, anchorFrom(mx, my));
+        }, { passive: false });
+        container.addEventListener('touchend', (e) => {
+          if (e.touches.length < 2) pinch = null;
+        }, { passive: true });
+      }
     }
 
-    let searchQuerySeq = 0;
+    // ==================== 3. IDLE-TIME FULL-TEXT SEARCH INDEXER ====================
+    // Text extraction already runs in pdf.js's own worker thread; the main thread only joins strings.
+    // So the indexer reuses the already-open document instead of parsing the PDF a second time in a
+    // separate worker. It waits for the first sharp page to paint, then pulls text in small batches
+    // during idle time, pausing whenever the reader scrolls or a visible page is rendering, so it
+    // never competes with what is on screen.
+    const INDEX_BATCH_SIZE = 4;
+    const INDEX_FIRST_PAINT_TIMEOUT_MS = 2500;
+    const INDEX_BUSY_RETRY_MS = 300;
+    const INDEX_LIVE_SEARCH_THROTTLE_MS = 400;
 
-    async function initTrigramSearchWorker(blobUrl, priorityPage = 1) {
+    async function initFullTextSearchIndex() {
       const sessionId = ++state.search.indexerSessionId;
+      state.search.pageTexts = new Array(state.totalPages + 1).fill('');
+      state.search.indexedFlags = new Uint8Array(state.totalPages + 1);
       state.search.indexedCount = 0;
       state.search.pageBoxCache.clear();
+
+      const cachedIndex = await idbGet('textIndex', state.fileKey);
+      if (sessionId !== state.search.indexerSessionId) return;
+
+      if (cachedIndex && Array.isArray(cachedIndex) && cachedIndex.length === state.totalPages + 1) {
+        state.search.pageTexts = cachedIndex;
+        state.search.indexedFlags.fill(1);
+        state.search.indexedCount = state.totalPages;
+        updateIndexStatusPill(true);
+        if (state.search.query) executeSearch(false);
+        await waitForFirstPaint();
+        if (sessionId === state.search.indexerSessionId) startBackgroundThumbnailer();
+        return;
+      }
+
       state.search.indexerRunning = true;
       updateIndexStatusPill(false);
 
-      const cachedTexts = await idbGet('textIndex', state.fileKey);
+      // Defer until the first page is on screen (or a timeout, e.g. a blank first page)
+      await waitForFirstPaint();
       if (sessionId !== state.search.indexerSessionId) return;
+      runIdleIndexer(sessionId);
+    }
 
-      const worker = createTrigramSearchWorker();
-      state.search.worker = worker;
+    function waitForFirstPaint() {
+      return Promise.race([
+        state.firstPaintPromise,
+        new Promise((resolve) => setTimeout(resolve, INDEX_FIRST_PAINT_TIMEOUT_MS)),
+      ]);
+    }
 
-      let liveSearchThrottle = null;
-      worker.onmessage = (e) => {
-        if (sessionId !== state.search.indexerSessionId) {
-          worker.terminate();
+    function isRenderingBusy() {
+      return anyPaneScrolling() || state.inflightSharpRenders.size > 0;
+    }
+
+    function runIdleIndexer(sessionId) {
+      const pdfDoc = state.pdfDoc;
+      const alive = () => sessionId === state.search.indexerSessionId && state.pdfDoc === pdfDoc;
+      let cursor = 1;
+      let lastLiveSearch = 0;
+
+      const step = () => {
+        if (!alive()) return;
+        if (isRenderingBusy()) {
+          setTimeout(step, INDEX_BUSY_RETRY_MS);
           return;
         }
-        const msg = e.data;
+        runWhenIdle(async () => {
+          if (!alive()) return;
+          const batch = [];
+          while (batch.length < INDEX_BATCH_SIZE && cursor <= state.totalPages) {
+            if (!state.search.indexedFlags[cursor]) batch.push(cursor);
+            cursor++;
+          }
+          await Promise.all(
+            batch.map(async (p) => {
+              let text = '';
+              try {
+                const page = await pdfDoc.getPage(p);
+                if (alive()) notePageSize(p, page);
+                const tc = await page.getTextContent();
+                text = tc.items.map((it) => it.str).join(' ');
+              } catch {}
+              if (!alive() || state.search.indexedFlags[p]) return;
+              state.search.pageTexts[p] = text;
+              state.search.indexedFlags[p] = 1;
+              state.search.indexedCount++;
+            })
+          );
+          if (!alive()) return;
 
-        if (msg.type === 'progress') {
-          state.search.indexedCount = msg.indexedCount;
-          updateIndexStatusPill(msg.indexedCount >= state.totalPages);
-          if (state.search.query && !liveSearchThrottle) {
-            liveSearchThrottle = setTimeout(() => {
-              liveSearchThrottle = null;
-              executeSearch(false);
-            }, 150);
+          const complete = state.search.indexedCount >= state.totalPages;
+          updateIndexStatusPill(complete);
+          const now = performance.now();
+          if (state.search.query && (complete || now - lastLiveSearch > INDEX_LIVE_SEARCH_THROTTLE_MS)) {
+            lastLiveSearch = now;
+            executeSearch(false);
           }
-        } else if (msg.type === 'done') {
-          state.search.indexerRunning = false;
-          state.search.indexedCount = state.totalPages;
-          updateIndexStatusPill(true);
-          if (!msg.fromCache && Array.isArray(msg.pageTexts)) {
-            idbPut('textIndex', state.fileKey, msg.pageTexts);
+          if (!complete && cursor <= state.totalPages) {
+            step();
+          } else {
+            state.search.indexerRunning = false;
+            updateIndexStatusPill(true);
+            idbPut('textIndex', state.fileKey, state.search.pageTexts);
+            startBackgroundThumbnailer();
           }
-          if (state.search.query) executeSearch(false);
-        } else if (msg.type === 'results') {
-          if (msg.queryId !== searchQuerySeq) return;
-          handleWorkerSearchResults(msg);
-        } else if (msg.type === 'error') {
-          console.warn('Search worker error:', msg.message);
-          state.search.indexerRunning = false;
-        }
+        });
       };
+      step();
+    }
 
-      if (cachedTexts && Array.isArray(cachedTexts) && cachedTexts.length === state.totalPages + 1) {
-        worker.postMessage({ type: 'loadCached', pageTexts: cachedTexts });
-      } else {
-        worker.postMessage({ type: 'start', blobUrl, priorityPage });
-      }
+    // ==================== BACKGROUND WHOLE-BOOK THUMBNAILS ====================
+    // After indexing, renders a small thumbnail for every page that does not have one yet, nearest
+    // to the reader's current pages first, one page per idle slice, pausing while the reader
+    // scrolls, a visible page renders, or the tab is hidden. Thumbnails persist, so this runs once
+    // per book (resuming where it stopped), after which every page paints instantly even on the
+    // first visit. Measures page sizes along the way.
+    const BG_THUMB_BUSY_RETRY_MS = 400;
+
+    function startBackgroundThumbnailer() {
+      if (!state.pdfDoc || typeof createImageBitmap !== 'function') return;
+      const sessionId = ++state.bgThumbSessionId;
+      const pdfDoc = state.pdfDoc;
+      const alive = () => sessionId === state.bgThumbSessionId && state.pdfDoc === pdfDoc;
+
+      // Order pages by distance from the pages being read
+      const anchors = activePaneIds().map((id) => state.panes[id].currentPage);
+      const order = [];
+      for (let p = 1; p <= state.totalPages; p++) order.push(p);
+      order.sort((a, b) =>
+        Math.min(...anchors.map((c) => Math.abs(a - c))) - Math.min(...anchors.map((c) => Math.abs(b - c))) || a - b
+      );
+      let idx = 0;
+
+      const isMounted = (p) => activePaneIds().some((id) => state.panes[id].mountedSlots.has(p));
+
+      const step = () => {
+        if (!alive()) return;
+        while (idx < order.length && state.thumbBlobs.has(order[idx])) idx++;
+        if (idx >= order.length) return;
+        if (isRenderingBusy() || document.hidden) {
+          setTimeout(step, BG_THUMB_BUSY_RETRY_MS);
+          return;
+        }
+        runWhenIdle(async () => {
+          if (!alive()) return;
+          const p = order[idx++];
+          if (state.thumbBlobs.has(p)) {
+            step();
+            return;
+          }
+          try {
+            const page = await pdfDoc.getPage(p);
+            if (!alive()) return;
+            notePageSize(p, page);
+            const base = page.getViewport({ scale: 1.0 });
+            const viewport = page.getViewport({ scale: THUMB_WIDTH / base.width });
+            const canvas = document.createElement('canvas');
+            canvas.width = THUMB_WIDTH;
+            canvas.height = Math.max(1, Math.round(viewport.height));
+            await page.render({ canvas, viewport, background: '#ffffff' }).promise;
+            if (!alive()) return;
+            captureThumbnail(p, canvas);
+            canvas.width = 0;
+            // Drop this page's cached operator list etc. unless it is on screen: a 1000-page book
+            // would otherwise keep every page's drawing commands in memory.
+            if (!isMounted(p)) page.cleanup();
+          } catch {}
+          step();
+        });
+      };
+      step();
     }
 
     function updateIndexStatusPill(isComplete) {
@@ -2938,84 +3204,97 @@
 
       if (!state.pdfDoc) {
         dot.className = 'w-2 h-2 rounded-full bg-slate-400';
-        txt.textContent = 'Search Idle';
+        txt.textContent = 'Idle';
         return;
       }
 
       if (isComplete) {
         dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-        txt.textContent = `${state.totalPages}/${state.totalPages} trigram`;
+        txt.textContent = `${state.totalPages}/${state.totalPages} indexed`;
         searchBadge.classList.add('hidden');
       } else {
         dot.className = 'w-2 h-2 rounded-full bg-indigo-500 animate-pulse';
         txt.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}`;
-        searchBadge.textContent = `${state.search.indexedCount}/${state.totalPages}...`;
+        searchBadge.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}...`;
         searchBadge.classList.remove('hidden');
       }
     }
 
-    let pendingJumpOnResult = false;
+    function buildSearchRegex(query, caseSensitive, wholeWord) {
+      const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = wholeWord ? `\\b${escaped}\\b` : escaped;
+      const flags = caseSensitive ? 'g' : 'gi';
+      return new RegExp(pattern, flags);
+    }
+
     function executeSearch(jumpToFirst = true) {
       const floatingInput = document.getElementById('search-input');
       const rawQuery = floatingInput.value.trim();
       state.search.query = rawQuery;
       const resultsList = document.getElementById('search-results-list');
       const counterEl = document.getElementById('search-counter');
-      const latencyEl = document.getElementById('search-latency-badge');
 
-      if (!rawQuery || !state.pdfDoc || !state.search.worker) {
+      if (!rawQuery || !state.pdfDoc) {
         state.search.matches = [];
-        state.search.totalMatches = 0;
         state.search.activeMatchIdx = -1;
         counterEl.textContent = '0 matches';
-        latencyEl.classList.add('hidden');
-        resultsList.innerHTML = `<div class="p-6 text-center text-xs opacity-60">Type any theorem, formula, or problem number to search across all pages via off-thread trigram index.</div>`;
+        resultsList.innerHTML = `<div class="p-6 text-center text-xs opacity-60">Type any theorem, formula, or problem number to search across all pages.</div>`;
         refreshAllVisibleSearchLayers();
         return;
       }
 
-      pendingJumpOnResult = jumpToFirst;
-      const queryId = ++searchQuerySeq;
-      state.search.worker.postMessage({
-        type: 'query',
-        queryId,
-        query: rawQuery,
-        caseSensitive: state.search.caseSensitive,
-        wholeWord: state.search.wholeWord,
-      });
-    }
+      let regex;
+      try {
+        regex = buildSearchRegex(rawQuery, state.search.caseSensitive, state.search.wholeWord);
+      } catch {
+        return;
+      }
 
-    function handleWorkerSearchResults(msg) {
-      const { totalMatches, matches, elapsedMs } = msg;
-      state.search.totalMatches = totalMatches;
+      const matches = [];
+      for (let p = 1; p <= state.totalPages; p++) {
+        if (state.search.indexedFlags?.[p] !== 1) continue;
+        const text = state.search.pageTexts[p];
+        if (!text) continue;
+
+        regex.lastIndex = 0;
+        let m;
+        let pageMatchIndex = 0;
+        while ((m = regex.exec(text)) !== null) {
+          if (m[0].length === 0) {
+            regex.lastIndex++;
+            continue;
+          }
+          const start = Math.max(0, m.index - 32);
+          const end = Math.min(text.length, m.index + m[0].length + 40);
+          matches.push({
+            page: p,
+            matchIndexOnPage: pageMatchIndex++,
+            snippetBefore: (start > 0 ? '…' : '') + text.slice(start, m.index),
+            snippetMatch: m[0],
+            snippetAfter: text.slice(m.index + m[0].length, end) + (end < text.length ? '…' : ''),
+          });
+          if (matches.length >= 500) break;
+        }
+        if (matches.length >= 500) break;
+      }
+
       state.search.matches = matches;
-      state.search.lastSearchMs = elapsedMs;
-
-      const resultsList = document.getElementById('search-results-list');
-      const counterEl = document.getElementById('search-counter');
-      const latencyEl = document.getElementById('search-latency-badge');
-      const speedTelemetry = document.getElementById('search-speed-telemetry');
-
-      latencyEl.textContent = `${elapsedMs}ms`;
-      latencyEl.classList.remove('hidden');
-      if (speedTelemetry) speedTelemetry.textContent = `Last query: ${elapsedMs}ms`;
 
       if (matches.length === 0) {
         state.search.activeMatchIdx = -1;
         counterEl.textContent = state.search.indexerRunning ? 'Searching...' : '0 matches';
-        resultsList.innerHTML = `<div class="p-6 text-center text-xs opacity-60">No matches found for "<strong>${escapeHtml(state.search.query)}</strong>".</div>`;
+        resultsList.innerHTML = `<div class="p-6 text-center text-xs opacity-60">No matches found for "<strong>${escapeHtml(rawQuery)}</strong>".</div>`;
         refreshAllVisibleSearchLayers();
         return;
       }
 
-      if (pendingJumpOnResult || state.search.activeMatchIdx < 0 || state.search.activeMatchIdx >= matches.length) {
+      if (jumpToFirst || state.search.activeMatchIdx < 0 || state.search.activeMatchIdx >= matches.length) {
         state.search.activeMatchIdx = 0;
       }
 
       renderSearchResultsUI();
 
-      if (pendingJumpOnResult) {
-        pendingJumpOnResult = false;
+      if (jumpToFirst) {
         goToSearchMatch(0, 'left');
       } else {
         refreshAllVisibleSearchLayers();
@@ -3023,11 +3302,11 @@
     }
 
     function renderSearchResultsUI() {
-      const { matches, totalMatches, activeMatchIdx } = state.search;
-      const overflowNote = totalMatches > matches.length ? ` (top ${matches.length} of ${totalMatches})` : '';
-      document.getElementById('search-counter').textContent = `Match ${activeMatchIdx + 1} of ${matches.length}${overflowNote}`;
+      const { matches, activeMatchIdx } = state.search;
+      document.getElementById('search-counter').textContent = `Match ${activeMatchIdx + 1} of ${matches.length}${matches.length === 500 ? '+' : ''}`;
 
       const html = matches
+        .slice(0, 150)
         .map((m, idx) => {
           const isActive = idx === activeMatchIdx;
           const printed = getPrintedLabel(m.page);
@@ -3084,13 +3363,6 @@
       });
     }
 
-    function buildMainSearchRegex(query, caseSensitive, wholeWord) {
-      const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const pattern = wholeWord ? `\\b${escaped}\\b` : escaped;
-      const flags = caseSensitive ? 'g' : 'gi';
-      return new RegExp(pattern, flags);
-    }
-
     async function renderSearchBoxesOnSlot(slot, pageNum) {
       slot.searchLayer.innerHTML = '';
       const { query, caseSensitive, wholeWord, matches, activeMatchIdx } = state.search;
@@ -3108,7 +3380,7 @@
           const page = await state.pdfDoc.getPage(pageNum);
           const vp = page.getViewport({ scale: 1.0 });
           const tc = await page.getTextContent();
-          const regex = buildMainSearchRegex(query, caseSensitive, wholeWord);
+          const regex = buildSearchRegex(query, caseSensitive, wholeWord);
 
           normalizedBoxes = [];
           for (const item of tc.items) {
@@ -3159,27 +3431,31 @@
       });
     }
 
-    // ==================== 5. PINNED FORMULA & TABLE SNAPSHOTS (F) ====================
+    // ==================== 4. PINNED FORMULA & TABLE SNAPSHOTS (F) ====================
     async function captureFormulaSnapshot(pageNum, normRect) {
-      if (!state.pdfDoc || !state.renderPool) return;
+      if (!state.pdfDoc) return;
       try {
-        const job = state.renderPool.renderPage(pageNum, 2.0, false);
-        const res = await job.promise;
-        const bmp = res.bitmap;
+        const page = await state.pdfDoc.getPage(pageNum);
+        const vp = page.getViewport({ scale: 2.0 }); // Crisp 2x snapshot capture
+        const fullCanvas = document.createElement('canvas');
+        fullCanvas.width = Math.max(1, Math.floor(vp.width));
+        fullCanvas.height = Math.max(1, Math.floor(vp.height));
+        await page.render({ canvas: fullCanvas, viewport: vp, background: '#ffffff' }).promise;
 
-        const sx = Math.max(0, Math.floor(normRect.x * bmp.width));
-        const sy = Math.max(0, Math.floor(normRect.y * bmp.height));
-        const sw = Math.max(12, Math.floor(normRect.w * bmp.width));
-        const sh = Math.max(12, Math.floor(normRect.h * bmp.height));
+        const sx = Math.max(0, Math.floor(normRect.x * fullCanvas.width));
+        const sy = Math.max(0, Math.floor(normRect.y * fullCanvas.height));
+        const sw = Math.max(12, Math.floor(normRect.w * fullCanvas.width));
+        const sh = Math.max(12, Math.floor(normRect.h * fullCanvas.height));
 
         const cropCanvas = document.createElement('canvas');
         cropCanvas.width = sw;
         cropCanvas.height = sh;
         const cCtx = cropCanvas.getContext('2d');
-        cCtx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
+        cCtx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
 
-        try { bmp.close(); } catch {}
         const dataUrl = cropCanvas.toDataURL('image/png');
+        fullCanvas.width = 0;
+        fullCanvas.height = 0;
         cropCanvas.width = 0;
         cropCanvas.height = 0;
 
@@ -3249,7 +3525,7 @@
       showToast('Unpinned formula snapshot');
     };
 
-    // ==================== 6. ANNOTATIONS: HIGHLIGHTS, STAMPS & TAGGED NOTES ====================
+    // ==================== 5. ANNOTATIONS: HIGHLIGHTS, STAMPS & TAGGED NOTES ====================
     function attachAnnotationLayerEvents(annoLayer, paneId, pageNum) {
       let isDrawingBox = false;
       let startX = 0;
@@ -3492,7 +3768,7 @@
       });
     }
 
-    // ==================== 7. MISSED PROBLEMS REVIEW QUEUE ([ / ]) ====================
+    // ==================== 6. MISSED PROBLEMS REVIEW QUEUE ([ / ]) ====================
     function getMissedStamps() {
       return (state.studyData.stamps || [])
         .filter((s) => s.type === 'cross')
@@ -3598,6 +3874,7 @@
       document.getElementById('tally-review').textContent = stamps.filter((s) => s.type === 'review').length;
       document.getElementById('tally-hl').textContent = highlights.length;
 
+      // Render Bookmarks (both Linked Chapter ↔ Answer Pairs & Single-Page Pins)
       const bmList = document.getElementById('bookmarks-list');
       if (bookmarks.length === 0) {
         bmList.innerHTML = `<div class="text-center py-8 px-3 opacity-60 text-xs">No bookmarks pinned yet.</div>`;
@@ -3658,6 +3935,7 @@
           .join('');
       }
 
+      // Render Missed Problems Queue
       const missedList = document.getElementById('missed-list');
       if (missed.length === 0) {
         missedList.innerHTML = `<div class="text-center py-8 px-3 opacity-60 text-xs">No missed (✗) problems stamped yet. Press <kbd class="px-1 border border-slate-400/40 rounded font-mono">X</kbd> and click next to any problem you want to re-drill before exams.</div>`;
@@ -3689,6 +3967,7 @@
           .join('');
       }
 
+      // Render Tagged Margin Notes
       const notesList = document.getElementById('notes-list');
       const filteredNotes = state.activeNoteTagFilter === 'all'
         ? notes
@@ -3787,7 +4066,8 @@
 
     // ==================== MULTI-BOOK SHELF MODAL ====================
     async function openBookshelfModal() {
-      const books = await idbGetAllValues('bookshelf');
+      const [books, blobKeys] = await Promise.all([idbGetAllValues('bookshelf'), idbGetAllKeys('pdfBlobs')]);
+      const storedBlobs = new Set(blobKeys);
       books.sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0));
 
       const listEl = document.getElementById('bookshelf-list');
@@ -3797,7 +4077,7 @@
         listEl.innerHTML = books
           .map((b) => {
             const isActive = b.fileKey === state.fileKey;
-            const hasBlob = Boolean(b.blob);
+            const hasBlob = storedBlobs.has(b.fileKey);
             return `
               <div class="p-3 rounded-xl border flex items-center justify-between gap-2 ${
                 isActive ? 'bg-indigo-500/10 border-indigo-500/40' : 'themed-subtle'
@@ -3834,17 +4114,29 @@
     }
 
     window.resumeBookFromShelf = async function (fileKey) {
-      const book = await idbGet('bookshelf', fileKey);
-      if (!book || !book.blob) {
+      const [book, blob] = await Promise.all([idbGet('bookshelf', fileKey), idbGet('pdfBlobs', fileKey)]);
+      if (!book || !blob) {
         showToast('Book file not cached locally; please open the PDF file.', 'warn');
         return;
       }
       document.getElementById('bookshelf-modal').classList.add('hidden');
-      await loadPdfBlob(book.blob, book.fileName, false);
+      await loadPdfBlob(blob, book.fileName, false);
     };
 
     window.removeBookFromShelf = async function (fileKey) {
-      await idbDelete('bookshelf', fileKey);
+      // Free the stored PDF bytes and derived caches; study data (notes, highlights) is kept
+      // so re-opening the same file later restores the user's work.
+      const prefix = `${fileKey}|`;
+      await Promise.all([
+        idbDelete('bookshelf', fileKey),
+        idbDelete('pdfBlobs', fileKey),
+        idbDelete('textIndex', fileKey),
+        idbDelete('outlineCache', fileKey),
+        idbDelete('pageSizes', fileKey),
+        idbDelete('thumbs', IDBKeyRange.bound(prefix, `${prefix}\uffff`)),
+      ]);
+      const recent = await idbGet('lastFile', 'recent');
+      if (recent && recent.fileKey === fileKey) await idbDelete('lastFile', 'recent');
       await refreshShelfBadge();
       openBookshelfModal();
     };
@@ -3867,7 +4159,14 @@
       });
 
       const openSample = async () => {
-        const blob = await buildSampleTextbookBlob();
+        let blob;
+        try {
+          blob = await buildSampleTextbookBlob();
+        } catch (err) {
+          console.error('Sample build failed:', err);
+          showToast('Could not build the sample textbook (pdf-lib failed to load).', 'warn');
+          return;
+        }
         await loadPdfBlob(blob, 'Sample_Calculus_LinearAlgebra.pdf', true);
       };
       document.getElementById('btn-load-sample').addEventListener('click', openSample);
@@ -4067,7 +4366,7 @@
       let searchDebounce = null;
       searchInput.addEventListener('input', () => {
         clearTimeout(searchDebounce);
-        searchDebounce = setTimeout(() => executeSearch(true), 60);
+        searchDebounce = setTimeout(() => executeSearch(true), 120);
       });
 
       searchInput.addEventListener('keydown', (e) => {
@@ -4255,6 +4554,7 @@
           () => handlePaneScroll(paneId),
           { passive: true }
         );
+        initZoomGestures(paneId);
       });
 
       // Manual Page Offset Fallback
@@ -4370,7 +4670,7 @@
           return;
         }
         const payload = {
-          app: 'ScholarSplitUltra',
+          app: 'ScholarSplitPro',
           exportedAt: new Date().toISOString(),
           fileName: state.fileName,
           studyData: state.studyData,
@@ -4415,16 +4715,62 @@
       });
     }
 
+    // ==================== OFFLINE / INSTANT REPEAT VISITS ====================
+    function registerServiceWorker() {
+      if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+      navigator.serviceWorker
+        .register('sw.js')
+        .then(() => navigator.serviceWorker.ready)
+        .then((reg) => {
+          // On a first visit pdf.js was fetched before the worker was active: ask it to cache the
+          // build this browser uses (modern or legacy) so the next visit is fully offline-capable.
+          const { base } = window.PDFJS_CONFIG;
+          reg.active?.postMessage({
+            type: 'precache',
+            urls: [`${base}/pdf.min.mjs`, `${base}/pdf.worker.min.mjs`, `${base}/pdf.renderer.min.mjs`],
+          });
+        })
+        .catch((err) => console.warn('Service worker registration failed:', err));
+    }
+
     // ==================== BOOTSTRAP ====================
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
       initEventListeners();
+      registerServiceWorker();
+      // Start the pdf.js worker now so it is ready before the first book is opened
+      window.pdfjsReady.then((lib) => getSharedPdfWorker(lib)).catch((err) => {
+        console.error('PDF.js failed to load:', err);
+        showToast('PDF engine failed to load. Check your connection and reload.', 'warn');
+      });
+      // Don't lose batched thumbnail writes when the tab is hidden or closed
+      window.addEventListener('pagehide', flushThumbnailWrites);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushThumbnailWrites();
+      });
       await refreshShelfBadge();
+
+      // Installed app opened via a .pdf file (OS "Open with"): load that file instead of the last book
+      if ('launchQueue' in window) {
+        window.launchQueue.setConsumer(async (launchParams) => {
+          const handle = launchParams.files?.[0];
+          if (!handle) return;
+          try {
+            const file = await handle.getFile();
+            await loadPdfBlob(file, file.name, false);
+          } catch (err) {
+            console.error('Could not open launched file:', err);
+            showToast('Could not open that PDF file.', 'warn');
+          }
+        });
+      }
+      if (new URLSearchParams(location.search).get('launch') === 'file') return;
 
       // Auto-restore last opened textbook from IndexedDB
       const recent = await idbGet('lastFile', 'recent');
-      if (recent && recent.blob) {
-        await loadPdfBlob(recent.blob, recent.fileName, false);
+      if (recent && recent.fileKey) {
+        const blob = await idbGet('pdfBlobs', recent.fileKey);
+        if (blob) await loadPdfBlob(blob, recent.fileName, false);
       }
     });
   </script>
