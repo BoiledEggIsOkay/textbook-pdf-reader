@@ -104,6 +104,38 @@
       background-color: var(--bg-app);
     }
 
+    /* Scratchpad: a stack of editable math lines */
+    #scratchpad-lines {
+      height: 7.5rem;
+      min-height: 3rem;
+      overflow: auto;
+      resize: vertical;
+    }
+    #scratchpad-lines:focus-within {
+      border-color: #6366f1;
+    }
+    #scratchpad-lines math-field {
+      display: block;
+      width: 100%;
+      padding: 1px 0;
+      font-size: 1.15rem;
+      color: var(--text-primary);
+      background: transparent;
+      border: none;
+      outline: none;
+      --caret-color: #6366f1;
+      --contains-highlight-background-color: transparent;
+      --placeholder-color: var(--text-secondary);
+    }
+    #scratchpad-lines math-field::part(menu-toggle) {
+      display: none;
+    }
+    @media (pointer: fine) {
+      #scratchpad-lines math-field::part(virtual-keyboard-toggle) {
+        display: none;
+      }
+    }
+
     /* Refined academic scrollbars */
     ::-webkit-scrollbar {
       width: 8px;
@@ -844,21 +876,24 @@
           <div id="scratchpad-body" class="hidden px-3 pb-2.5 space-y-1.5">
             <!-- One-Click Math Symbol Bar -->
             <div class="flex flex-wrap items-center gap-1">
-              <button type="button" data-sym="∫" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">∫</button>
-              <button type="button" data-sym="∑" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">∑</button>
-              <button type="button" data-sym="√" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">√</button>
-              <button type="button" data-sym="π" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">π</button>
-              <button type="button" data-sym="θ" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">θ</button>
-              <button type="button" data-sym="Δ" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">Δ</button>
-              <button type="button" data-sym="∞" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">∞</button>
-              <button type="button" data-sym="≠" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">≠</button>
-              <button type="button" data-sym="≤" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">≤</button>
-              <button type="button" data-sym="≥" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">≥</button>
-              <button type="button" data-sym="→" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">→</button>
-              <button type="button" data-sym="±" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">±</button>
+              <button type="button" data-latex="^{#?}" title="Exponent (type ^)" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">xⁿ</button>
+              <button type="button" data-latex="\frac{#@}{#?}" title="Fraction (type /)" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">a/b</button>
+              <button type="button" data-latex="\int" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">∫</button>
+              <button type="button" data-latex="\sum" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">∑</button>
+              <button type="button" data-latex="\sqrt{#?}" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">√</button>
+              <button type="button" data-latex="\pi" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">π</button>
+              <button type="button" data-latex="\theta" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">θ</button>
+              <button type="button" data-latex="\Delta" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">Δ</button>
+              <button type="button" data-latex="\infty" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">∞</button>
+              <button type="button" data-latex="\ne" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">≠</button>
+              <button type="button" data-latex="\le" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">≤</button>
+              <button type="button" data-latex="\ge" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">≥</button>
+              <button type="button" data-latex="\to" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">→</button>
+              <button type="button" data-latex="\pm" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">±</button>
+              <button type="button" id="btn-scratchpad-text" title="Switch between math and plain words" class="math-sym-btn px-2 py-0.5 rounded themed-subtle border hover:border-indigo-400 font-mono text-xs">Text</button>
             </div>
-            <textarea id="scratchpad-textarea" rows="3" placeholder="Work out intermediate algebra, derivatives, or sub-answers here before checking the Right pane..."
-              class="w-full px-2.5 py-1.5 text-xs font-mono themed-subtle border rounded-xl focus:outline-none focus:border-indigo-500 resize-y"></textarea>
+            <!-- One <math-field> per line, created by renderScratchpad() -->
+            <div id="scratchpad-lines" class="w-full px-2.5 py-1.5 text-xs themed-subtle border rounded-xl"></div>
           </div>
         </div>
       </section>
@@ -1177,7 +1212,8 @@
         stamps: [],
         notes: [],           // { id, page, x, y, text, tag }
         pinnedFormulas: [],  // { id, page, dataUrl, label }
-        scratchpad: '',
+        scratchpad: '', // plain text written before the math editor existed
+        scratchpadMath: null, // LaTeX, one entry per line (null: not converted from `scratchpad` yet)
       },
 
       // Idle-time full-text search indexer (shares the main pdf.js document)
@@ -2052,6 +2088,7 @@
             notes: savedStudy.notes || [],
             pinnedFormulas: savedStudy.pinnedFormulas || [],
             scratchpad: savedStudy.scratchpad || '',
+            scratchpadMath: savedStudy.scratchpadMath || null,
           };
         } else if (isSample) {
           state.studyData = {
@@ -2084,6 +2121,7 @@
             notes: [],
             pinnedFormulas: [],
             scratchpad: '',
+            scratchpadMath: null,
           };
         }
 
@@ -2101,7 +2139,7 @@
         document.getElementById('page-offset-input').value = state.studyData.pageOffset;
         document.getElementById('left-total-pages').textContent = state.totalPages;
         document.getElementById('right-total-pages').textContent = state.totalPages;
-        document.getElementById('scratchpad-textarea').value = state.studyData.scratchpad || '';
+        renderScratchpad();
 
         const offsetWrap = document.getElementById('page-offset-wrapper');
         if (state.pageLabels && state.pageLabels.length > 0) {
@@ -4141,6 +4179,155 @@
       openBookshelfModal();
     };
 
+    // ==================== SCRATCHPAD (editable math notation, no evaluation) ====================
+    const MATHLIVE_BASE = 'https://cdn.jsdelivr.net/npm/mathlive@0.111.4';
+    let mathlive = null; // module, loaded the first time the scratchpad opens
+    let lastScratchpadField = null;
+
+    async function openScratchpadEditor() {
+      if (!mathlive) {
+        const box = document.getElementById('scratchpad-lines');
+        box.textContent = 'Loading math editor…';
+        try {
+          const lib = await import(`${MATHLIVE_BASE}/mathlive.min.mjs`);
+          lib.MathfieldElement.fontsDirectory = `${MATHLIVE_BASE}/fonts`;
+          lib.MathfieldElement.soundsDirectory = null;
+          mathlive = lib;
+        } catch (err) {
+          console.warn('Math editor failed to load', err);
+          box.textContent = 'The math editor needs an internet connection the first time. Reconnect and reload the page.';
+          return;
+        }
+        renderScratchpad();
+      }
+      if (state.scratchpadOpen) focusScratchpadField(activeScratchpadField());
+    }
+
+    // Old plain-text line -> LaTeX. Words stay words; everything between them is read as math.
+    function plainLineToLatex(line) {
+      const mathWords = /^(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|exp|lim|sqrt|int|sum|theta|alpha|beta|gamma|delta|lambda|sigma|omega|phi|infty|max|min)$/i;
+      return line
+        .split(/((?:\b[A-Za-z]{3,}\b[ ,.;:]*)+)/)
+        .map((part, i) => {
+          if (!part.trim()) return '';
+          const isProse = i % 2 === 1 && !part.match(/[A-Za-z]+/g).some((w) => mathWords.test(w));
+          return isProse ? `\\text{ ${part.trim()} }` : mathlive.convertAsciiMathToLatex(part);
+        })
+        .join('');
+    }
+
+    function scratchpadFields() {
+      return [...document.querySelectorAll('#scratchpad-lines math-field')];
+    }
+
+    function activeScratchpadField() {
+      const fields = scratchpadFields();
+      return fields.includes(lastScratchpadField) ? lastScratchpadField : fields[fields.length - 1];
+    }
+
+    // MathLive's own focus() lands a few frames late, so fast typing would go into the previous line.
+    // Focusing its hidden key-capture element directly takes effect immediately.
+    function focusScratchpadField(field) {
+      if (!field) return;
+      const sink = field.shadowRoot?.querySelector('.ML__keyboard-sink');
+      if (sink) sink.focus({ preventScroll: true });
+      else field.focus();
+    }
+
+    function saveScratchpad() {
+      state.studyData.scratchpadMath = scratchpadFields().map((f) => f.value);
+      scheduleSaveStudyData();
+    }
+
+    function renderScratchpad() {
+      if (!mathlive) return;
+      const { scratchpad, scratchpadMath } = state.studyData;
+      const lines = scratchpadMath || (scratchpad ? scratchpad.split('\n').map(plainLineToLatex) : []);
+      const box = document.getElementById('scratchpad-lines');
+      box.replaceChildren();
+      (lines.length ? lines : ['']).forEach((latex) => box.append(createScratchpadLine(latex)));
+    }
+
+    function createScratchpadLine(latex = '') {
+      const field = new mathlive.MathfieldElement();
+      field.smartSuperscript = false; // stay in the exponent after one digit, so 2^1/2 is 2^(1/2)
+      field.value = latex;
+      field.setAttribute('aria-label', 'Scratchpad line');
+      // Groups opened by typing, innermost last: 'slot' (exponent, subscript, fraction, root) or 'paren'.
+      // Lets a space finish an exponent or fraction without also jumping out of the parentheses around it.
+      field.openGroups = [];
+      field.slotIsEmpty = false;
+      let recentLetters = '';
+      const leaveSlots = () => {
+        while (field.openGroups[field.openGroups.length - 1] === 'slot') {
+          field.openGroups.pop();
+          field.executeCommand('moveAfterParent');
+        }
+      };
+      const forgetGroups = () => {
+        field.openGroups = [];
+        field.slotIsEmpty = false;
+        recentLetters = '';
+      };
+      field.addEventListener('pointerdown', forgetGroups);
+
+      field.addEventListener('focus', () => {
+        lastScratchpadField = field;
+      });
+      field.addEventListener('input', saveScratchpad);
+      // Capture phase: runs before the math field handles the key itself
+      field.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || field.mode === 'latex') return;
+        const claim = () => {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        };
+        if (e.key === ' ' && field.mode === 'math') {
+          const innermost = field.openGroups[field.openGroups.length - 1];
+          if (!innermost && !field.slotIsEmpty) return; // caret was moved by hand: MathLive's default
+          claim();
+          if (!field.slotIsEmpty) leaveSlots(); // "2 ^ 1/2": a space right after ^ stays in the exponent
+        } else if (e.key === 'Enter') {
+          claim();
+          const next = createScratchpadLine();
+          field.after(next);
+          focusScratchpadField(next);
+          next.scrollIntoView({ block: 'nearest' });
+          saveScratchpad();
+        } else if (e.key === 'Backspace' && !field.value && scratchpadFields().length > 1) {
+          claim();
+          const neighbour = field.previousElementSibling || field.nextElementSibling;
+          field.remove();
+          focusScratchpadField(neighbour);
+          neighbour.executeCommand('moveToMathfieldEnd');
+          saveScratchpad();
+        } else if (/^(Arrow|Home|End|Tab|Page)/.test(e.key)) {
+          forgetGroups();
+        } else if (e.key.length === 1 && field.mode === 'math') {
+          recentLetters = /[a-z]/i.test(e.key) ? recentLetters + e.key : '';
+          field.slotIsEmpty = ['^', '_', '/'].includes(e.key) || recentLetters.endsWith('sqrt');
+          if (field.slotIsEmpty) {
+            field.openGroups.push('slot');
+          } else if ('([{'.includes(e.key)) {
+            field.openGroups.push('paren');
+          } else if (')]}'.includes(e.key) && field.openGroups.includes('paren')) {
+            leaveSlots(); // "(x^2)": the bracket closes the group, not the exponent
+            field.openGroups.pop();
+          }
+        }
+      }, true);
+      // Arrow keys at the edge of a line continue into the neighbouring line
+      field.addEventListener('move-out', (e) => {
+        const back = ['upward', 'backward'].includes(e.detail.direction);
+        const target = back ? field.previousElementSibling : field.nextElementSibling;
+        if (!target) return;
+        e.preventDefault();
+        focusScratchpadField(target);
+        target.executeCommand(back ? 'moveToMathfieldEnd' : 'moveToMathfieldStart');
+      });
+      return field;
+    }
+
     // ==================== EVENT WIRING ====================
     function initEventListeners() {
       const handleFile = async (file) => {
@@ -4256,31 +4443,36 @@
         state.scratchpadOpen = !state.scratchpadOpen;
         document.getElementById('scratchpad-body').classList.toggle('hidden', !state.scratchpadOpen);
         document.getElementById('scratchpad-chevron').style.transform = state.scratchpadOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+        if (state.scratchpadOpen) openScratchpadEditor();
       };
       document.getElementById('scratchpad-header').addEventListener('click', (e) => {
         if (e.target.closest('#btn-clear-scratchpad')) return;
         toggleScratchpad();
       });
       document.getElementById('btn-clear-scratchpad').addEventListener('click', () => {
-        document.getElementById('scratchpad-textarea').value = '';
         state.studyData.scratchpad = '';
-        scheduleSaveStudyData();
-      });
-      document.getElementById('scratchpad-textarea').addEventListener('input', (e) => {
-        state.studyData.scratchpad = e.target.value;
+        state.studyData.scratchpadMath = [];
+        renderScratchpad();
+        if (state.scratchpadOpen) focusScratchpadField(activeScratchpadField());
         scheduleSaveStudyData();
       });
       document.querySelectorAll('.math-sym-btn').forEach((btn) => {
+        btn.addEventListener('mousedown', (e) => e.preventDefault()); // keep the caret in its line
         btn.addEventListener('click', () => {
-          const ta = document.getElementById('scratchpad-textarea');
-          const sym = btn.dataset.sym;
-          const start = ta.selectionStart ?? ta.value.length;
-          const end = ta.selectionEnd ?? ta.value.length;
-          ta.value = ta.value.slice(0, start) + sym + ta.value.slice(end);
-          ta.focus();
-          ta.selectionStart = ta.selectionEnd = start + sym.length;
-          state.studyData.scratchpad = ta.value;
-          scheduleSaveStudyData();
+          const field = activeScratchpadField();
+          if (!field) return;
+          focusScratchpadField(field);
+          if (btn.id === 'btn-scratchpad-text') {
+            field.executeCommand(['switchMode', field.mode === 'text' ? 'math' : 'text']);
+          } else {
+            const { latex } = btn.dataset;
+            if (field.mode !== 'math') field.executeCommand(['switchMode', 'math']);
+            if (latex === '^{#?}') field.executeCommand('moveToSuperscript'); // same as typing ^
+            else field.executeCommand(['insert', latex, { selectionMode: 'placeholder' }]);
+            field.slotIsEmpty = latex.includes('#?');
+            if (field.slotIsEmpty) field.openGroups.push('slot');
+            saveScratchpad();
+          }
         });
       });
 
@@ -4340,7 +4532,7 @@
           document.getElementById('note-modal').classList.add('hidden');
           return;
         }
-        if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+        if (['INPUT', 'TEXTAREA', 'MATH-FIELD'].includes(document.activeElement?.tagName)) return;
 
         const k = e.key.toLowerCase();
         if (k === 'v') setActiveTool('select');
@@ -4696,7 +4888,11 @@
             ...parsed.studyData,
           };
           document.getElementById('page-offset-input').value = state.studyData.pageOffset || 1;
-          document.getElementById('scratchpad-textarea').value = state.studyData.scratchpad || '';
+          // Backups made before the math editor only have the plain-text scratchpad
+          if (typeof parsed.studyData.scratchpad === 'string' && !parsed.studyData.scratchpadMath) {
+            state.studyData.scratchpadMath = null;
+          }
+          renderScratchpad();
           renderPinnedFormulasBar();
           scheduleSaveStudyData();
           ['left', 'right'].forEach((paneId) => {
@@ -4727,7 +4923,15 @@
           const { base } = window.PDFJS_CONFIG;
           reg.active?.postMessage({
             type: 'precache',
-            urls: [`${base}/pdf.min.mjs`, `${base}/pdf.worker.min.mjs`, `${base}/pdf.renderer.min.mjs`],
+            urls: [
+              `${base}/pdf.min.mjs`,
+              `${base}/pdf.worker.min.mjs`,
+              `${base}/pdf.renderer.min.mjs`,
+              // Scratchpad math editor and the fonts it draws with
+              `${MATHLIVE_BASE}/mathlive.min.mjs`,
+              ...['Main-Regular', 'Math-Italic', 'AMS-Regular', 'Size1-Regular', 'Size2-Regular', 'Size3-Regular', 'Size4-Regular']
+                .map((f) => `${MATHLIVE_BASE}/fonts/KaTeX_${f}.woff2`),
+            ],
           });
         })
         .catch((err) => console.warn('Service worker registration failed:', err));
