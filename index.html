@@ -104,6 +104,36 @@
       background-color: var(--bg-app);
     }
 
+    /* Two PDFs open: name each pane's file and mark the one the sidebar and search follow */
+    .pane-file-strip,
+    .sidebar-book {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 3px 12px;
+      font-size: 11px;
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .two-pdfs .pane-file-strip,
+    .two-pdfs .sidebar-book {
+      display: flex;
+    }
+    .two-pdfs[data-active-pane='left'] #pane-left .pane-file-strip,
+    .two-pdfs[data-active-pane='left'] .sidebar-book {
+      box-shadow: inset 0 2px 0 #6366f1;
+    }
+    .two-pdfs[data-active-pane='right'] #pane-right .pane-file-strip,
+    .two-pdfs[data-active-pane='right'] .sidebar-book {
+      box-shadow: inset 0 2px 0 #10b981;
+    }
+    /* A page of one PDF cannot be opened in the pane showing the other */
+    .two-pdfs[data-active-pane='left'] [data-go='right'],
+    .two-pdfs[data-active-pane='right'] [data-go='left'] {
+      display: none;
+    }
+
     /* Scratchpad: a stack of editable math lines */
     #scratchpad-lines {
       height: 7.5rem;
@@ -633,6 +663,10 @@
 
     <!-- COLLAPSIBLE LEFT SIDEBAR -->
     <aside id="sidebar" class="w-80 themed-surface border-r flex flex-col shrink-0 z-20">
+      <!-- Which PDF the sidebar and search describe (only shown with two PDFs open) -->
+      <div class="sidebar-book themed-subtle border-b" title="Click a pane to switch which PDF the sidebar and search use">
+        <span id="sidebar-book-name" class="truncate"></span>
+      </div>
       <!-- 4-Tab Sidebar Navigation: Contents, Bookmarks (Single + Linked Pairs), Missed Queue, Tagged Notes -->
       <div class="grid grid-cols-4 border-b themed-subtle p-1 gap-1">
         <button data-sb-tab="contents" class="sb-tab-btn py-1.5 px-1 rounded-lg text-[11px] font-semibold bg-indigo-600 text-white shadow-2xs flex flex-col items-center justify-center gap-0.5">
@@ -849,6 +883,10 @@
           </div>
         </div>
 
+        <div class="pane-file-strip themed-subtle border-b">
+          <span id="left-file-name" class="truncate"></span>
+        </div>
+
         <!-- Virtualized Scroll Viewport -->
         <div id="left-scroll-container" class="flex-1 overflow-y-auto overflow-x-auto relative">
           <div id="left-virtual-spacer" class="relative mx-auto"></div>
@@ -939,7 +977,21 @@
               <i data-lucide="bookmark-plus" class="w-3.5 h-3.5"></i>
               <span class="hidden sm:inline">Pin</span>
             </button>
+            <label title="Open a different PDF in this pane, e.g. a separate answer key"
+              class="cursor-pointer px-2 py-1 rounded-lg themed-subtle hover:border-emerald-400 text-emerald-600 border text-xs font-medium flex items-center gap-1 transition">
+              <i data-lucide="folder-open" class="w-3.5 h-3.5"></i>
+              <span class="hidden sm:inline">Open PDF</span>
+              <input id="right-file-input" type="file" accept="application/pdf" class="hidden" />
+            </label>
           </div>
+        </div>
+
+        <div class="pane-file-strip themed-subtle border-b">
+          <span id="right-file-name" class="truncate"></span>
+          <button id="btn-close-right-pdf" type="button" title="Close this PDF and show the left one in both panes"
+            class="p-0.5 rounded hover:bg-slate-500/15 shrink-0">
+            <i data-lucide="x" class="w-3.5 h-3.5"></i>
+          </button>
         </div>
 
         <!-- Virtualized Scroll Viewport -->
@@ -1111,44 +1163,14 @@
      * Global Application State
      */
     const state = {
-      pdfDoc: null,
       pdfWorker: null,           // one pdf.js worker reused by every document (started at boot)
-      activeBlobUrl: null,
-      fileKey: null,
-      fileName: '',
-      totalPages: 0,
-
-      // Lazy page dimensions (typed Float32Arrays for minimal RAM on 1000+ pages)
-      baseWidths: null,
-      baseHeights: null,
-      pageMeasured: null,
-      measuredCount: 0,
       relayoutPending: false,
-      pageSizesSaved: false,
-
-      // Background thumbnail generator session (bumped to stop it)
-      bgThumbSessionId: 0,
-
-      // Native PDF Metadata: Embedded Page Labels & Chapter Outline
-      pageLabels: null,
-      labelToPageMap: new Map(),
-      outlineItems: [],
+      activePane: 'left',        // last pane used; the sidebar and search show its book
 
       // Byte-budgeted LRU ImageBitmap Cache & Deduplicated In-Flight Render Promises
       bitmapCache: new Map(),
       bitmapCacheBytes: 0,
       inflightSharpRenders: new Map(),
-
-      // Per-page thumbnails: encoded JPEG blobs (persisted) + small LRU of decoded bitmaps
-      thumbBlobs: new Map(),       // pageNum -> Blob
-      thumbDecoded: new Map(),     // pageNum -> ImageBitmap (LRU)
-      thumbDecoding: new Map(),    // pageNum -> Promise<ImageBitmap|null>
-      thumbPendingWrites: new Map(), // pageNum -> Blob awaiting IndexedDB flush
-      thumbFlushTimer: null,
-
-      // Resolves once the first sharp page has painted; deferred work (search indexing) waits on it
-      firstPaintPromise: null,
-      firstPaintResolve: null,
 
       // Workspace UI
       themeMode: 'light',        // 'light' | 'sepia' | 'dark'
@@ -1165,12 +1187,11 @@
       highlightColor: 'yellow',
       stampType: 'check',        // 'check' | 'cross' | 'review'
 
-      // Missed Problems Review Queue Index
-      missedReviewIdx: -1,
-
       // Dual-Pane Virtualized Scrollers with Scroll Velocity Telemetry
       panes: {
         left: {
+          book: null,            // see createBook(); both panes share one book unless two PDFs are open
+          loadToken: 0,
           currentPage: 1,
           zoom: 1.0,
           cumulativeTops: null,
@@ -1185,6 +1206,8 @@
           rafPending: false,
         },
         right: {
+          book: null,            // see createBook(); both panes share one book unless two PDFs are open
+          loadToken: 0,
           currentPage: 1,
           zoom: 1.0,
           cumulativeTops: null,
@@ -1200,36 +1223,15 @@
         },
       },
 
-      // Persistent Per-Textbook Study Data (IndexedDB)
-      studyData: {
-        pageOffset: 1,
-        lastLeftPage: 1,
-        lastRightPage: 1,
-        leftZoom: null,
-        rightZoom: null,
-        bookmarks: [],       // Supports single { id, label, page } and linked { id, label, leftPage, rightPage }
-        highlights: [],
-        stamps: [],
-        notes: [],           // { id, page, x, y, text, tag }
-        pinnedFormulas: [],  // { id, page, dataUrl, label }
-        scratchpad: '', // plain text written before the math editor existed
-        scratchpadMath: null, // LaTeX, one entry per line (null: not converted from `scratchpad` yet)
-      },
-
-      // Idle-time full-text search indexer (shares the main pdf.js document)
+      // Current search (over the active pane's book)
       search: {
         isOpen: false,
         query: '',
         caseSensitive: false,
         wholeWord: false,
-        pageTexts: [],
-        indexedFlags: null,
-        indexedCount: 0,
-        indexerRunning: false,
-        indexerSessionId: 0,
+        book: null,              // the book `matches` came from
         matches: [],
         activeMatchIdx: -1,
-        pageBoxCache: new Map(),
       },
 
       pendingBookmarkMode: 'single', // 'single' | 'linked'
@@ -1238,6 +1240,95 @@
       editingNoteTag: '',
     };
 
+    // ==================== BOOKS (OPEN PDFS) ====================
+    // Everything that belongs to one open PDF. Each pane points at a book. Code that works on pages
+    // must use the book it was given (or slot.book), never the active one: renders and indexing are
+    // asynchronous, and the active book can change while they run.
+    let nextBookId = 1;
+    function createBook() {
+      return {
+        id: nextBookId++,
+        closed: false,
+        pdfDoc: null,
+        activeBlobUrl: null,
+        fileKey: null,
+        fileName: '',
+        totalPages: 0,
+
+        // Lazy page dimensions (typed Float32Arrays for minimal RAM on 1000+ pages)
+        baseWidths: null,
+        baseHeights: null,
+        pageMeasured: null,
+        measuredCount: 0,
+        pageSizesSaved: false,
+
+        // Native PDF Metadata: Embedded Page Labels & Chapter Outline
+        pageLabels: null,
+        labelToPageMap: new Map(),
+        outlineItems: [],
+
+        // Per-page thumbnails: encoded JPEG blobs (persisted) + small LRU of decoded bitmaps
+        thumbBlobs: new Map(),       // pageNum -> Blob
+        thumbDecoded: new Map(),     // pageNum -> ImageBitmap (LRU)
+        thumbDecoding: new Map(),    // pageNum -> Promise<ImageBitmap|null>
+        thumbPendingWrites: new Map(), // pageNum -> Blob awaiting IndexedDB flush
+        thumbFlushTimer: null,
+
+        // Resolves once the first sharp page has painted; deferred work (search indexing) waits on it
+        firstPaintPromise: null,
+        firstPaintResolve: null,
+
+        // Idle-time full-text search index
+        index: { pageTexts: [], indexedFlags: null, indexedCount: 0, indexerRunning: false, pageBoxCache: new Map() },
+
+        missedReviewIdx: -1,
+        saveTimer: null,
+
+        // Persistent study data (IndexedDB)
+        studyData: {
+          pageOffset: 1,
+          lastLeftPage: 1,
+          lastRightPage: 1,
+          leftZoom: null,
+          rightZoom: null,
+          // { id, label, page } or linked { id, label, leftPage, rightPage }; a pair spanning two PDFs
+          // is kept with the left one and adds { rightFileKey, rightFileName, rightLabel }
+          bookmarks: [],
+          highlights: [],
+          stamps: [],
+          notes: [],           // { id, page, x, y, text, tag }
+          pinnedFormulas: [],  // { id, page, dataUrl, label }
+          scratchpad: '',      // plain text written before the math editor existed
+          scratchpadMath: null, // LaTeX, one entry per line (null: not converted from `scratchpad` yet)
+        },
+      };
+    }
+    state.panes.left.book = state.panes.right.book = createBook(); // blank until a PDF is opened
+
+    function activeBook() {
+      return state.panes[state.activePane].book;
+    }
+
+    function hasTwoBooks() {
+      return state.panes.left.book !== state.panes.right.book;
+    }
+
+    function openBooks() {
+      return hasTwoBooks() ? [state.panes.left.book, state.panes.right.book] : [state.panes.left.book];
+    }
+
+    function panesShowing(book) {
+      return ['left', 'right'].filter((id) => state.panes[id].book === book);
+    }
+
+    // Shorthand for sidebar/toolbar code, which always means the active book: state.studyData etc.
+    for (const field of ['pdfDoc', 'fileKey', 'fileName', 'pageLabels', 'outlineItems', 'studyData', 'missedReviewIdx']) {
+      Object.defineProperty(state, field, {
+        get: () => activeBook()[field],
+        set: (value) => { activeBook()[field] = value; },
+      });
+    }
+
     // ==================== BYTE-BUDGETED LRU IMAGEBITMAP CACHE ====================
     function getRenderDpr() {
       return Math.min(window.devicePixelRatio || 1, 2);
@@ -1245,28 +1336,28 @@
 
     // Device-pixel scale of the full-page "sharp" bitmap: zoom x DPR, capped by FULL_PAGE_MAX_PIXELS.
     // Every zoom above the cap shares one base bitmap; pageNeedsDetail() then adds a visible-region overlay.
-    function getSharpScale(pageNum, zoom) {
+    function getSharpScale(book, pageNum, zoom) {
       const full = zoom * getRenderDpr();
-      const area = state.baseWidths[pageNum] * state.baseHeights[pageNum];
+      const area = book.baseWidths[pageNum] * book.baseHeights[pageNum];
       const capped = Math.sqrt(FULL_PAGE_MAX_PIXELS / Math.max(1, area));
       return +Math.min(full, capped).toFixed(2);
     }
 
-    function pageNeedsDetail(pageNum, zoom) {
-      return getSharpScale(pageNum, zoom) < +(zoom * getRenderDpr()).toFixed(2);
+    function pageNeedsDetail(book, pageNum, zoom) {
+      return getSharpScale(book, pageNum, zoom) < +(zoom * getRenderDpr()).toFixed(2);
     }
 
-    function getBitmapCacheKey(pageNum, zoom) {
-      return `${pageNum}_${getSharpScale(pageNum, zoom)}`;
+    function getBitmapCacheKey(book, pageNum, zoom) {
+      return `${book.id}|${pageNum}_${getSharpScale(book, pageNum, zoom)}`;
     }
 
     function bitmapBytes(entry) {
       return entry ? entry.width * entry.height * 4 : 0;
     }
 
-    function estimatePageBitmapBytes(pageNum, zoom) {
-      const s = getSharpScale(pageNum, zoom);
-      return Math.ceil(state.baseWidths[pageNum] * s) * Math.ceil(state.baseHeights[pageNum] * s) * 4;
+    function estimatePageBitmapBytes(book, pageNum, zoom) {
+      const s = getSharpScale(book, pageNum, zoom);
+      return Math.ceil(book.baseWidths[pageNum] * s) * Math.ceil(book.baseHeights[pageNum] * s) * 4;
     }
 
     function dropBitmapEntry(key) {
@@ -1277,8 +1368,8 @@
       state.bitmapCache.delete(key);
     }
 
-    function getCachedBitmap(pageNum, zoom) {
-      const key = getBitmapCacheKey(pageNum, zoom);
+    function getCachedBitmap(book, pageNum, zoom) {
+      const key = getBitmapCacheKey(book, pageNum, zoom);
       const entry = state.bitmapCache.get(key);
       if (!entry) return null;
       state.bitmapCache.delete(key);
@@ -1286,8 +1377,8 @@
       return entry;
     }
 
-    function putCachedBitmap(pageNum, zoom, bitmap) {
-      const key = getBitmapCacheKey(pageNum, zoom);
+    function putCachedBitmap(book, pageNum, zoom, bitmap) {
+      const key = getBitmapCacheKey(book, pageNum, zoom);
       if (state.bitmapCache.has(key) && state.bitmapCache.get(key).bitmap !== bitmap) {
         dropBitmapEntry(key);
       }
@@ -1308,13 +1399,10 @@
       return entry;
     }
 
-    function clearBitmapCache() {
-      for (const entry of state.bitmapCache.values()) {
-        try { entry.bitmap.close(); } catch {}
-      }
-      state.bitmapCache.clear();
-      state.bitmapCacheBytes = 0;
-      state.inflightSharpRenders.clear();
+    function releaseBitmaps(book) {
+      const prefix = `${book.id}|`;
+      for (const key of [...state.bitmapCache.keys()]) if (key.startsWith(prefix)) dropBitmapEntry(key);
+      for (const key of [...state.inflightSharpRenders.keys()]) if (key.startsWith(prefix)) state.inflightSharpRenders.delete(key);
       updateCacheTelemetry();
     }
 
@@ -1334,74 +1422,71 @@
       return `${fileKey}|${pageNum}`;
     }
 
-    function resetThumbnails() {
-      flushThumbnailWrites();
-      for (const bmp of state.thumbDecoded.values()) {
+    function releaseThumbnails(book) {
+      flushThumbnailWrites(book);
+      for (const bmp of book.thumbDecoded.values()) {
         try { bmp.close(); } catch {}
       }
-      state.thumbDecoded.clear();
-      state.thumbDecoding.clear();
-      state.thumbBlobs.clear();
+      book.thumbDecoded.clear();
+      book.thumbDecoding.clear();
+      book.thumbBlobs.clear();
     }
 
-    async function loadThumbnailsForBook(fileKey) {
-      const prefix = `${fileKey}|`;
+    async function loadThumbnailsForBook(book) {
+      const prefix = `${book.fileKey}|`;
       const entries = await idbGetRange('thumbs', IDBKeyRange.bound(prefix, `${prefix}￿`));
-      if (state.fileKey !== fileKey) return;
       for (const { key, value } of entries) {
         const pageNum = parseInt(key.slice(prefix.length), 10);
-        if (pageNum > 0 && value instanceof Blob && !state.thumbBlobs.has(pageNum)) {
-          state.thumbBlobs.set(pageNum, value);
+        if (pageNum > 0 && value instanceof Blob && !book.thumbBlobs.has(pageNum)) {
+          book.thumbBlobs.set(pageNum, value);
         }
       }
     }
 
-    function getDecodedThumb(pageNum) {
-      const bmp = state.thumbDecoded.get(pageNum);
+    function getDecodedThumb(book, pageNum) {
+      const bmp = book.thumbDecoded.get(pageNum);
       if (!bmp) return null;
-      state.thumbDecoded.delete(pageNum);
-      state.thumbDecoded.set(pageNum, bmp);
+      book.thumbDecoded.delete(pageNum);
+      book.thumbDecoded.set(pageNum, bmp);
       return bmp;
     }
 
-    function rememberDecodedThumb(pageNum, bmp) {
-      const old = state.thumbDecoded.get(pageNum);
+    function rememberDecodedThumb(book, pageNum, bmp) {
+      const old = book.thumbDecoded.get(pageNum);
       if (old && old !== bmp) {
         try { old.close(); } catch {}
       }
-      state.thumbDecoded.delete(pageNum);
-      state.thumbDecoded.set(pageNum, bmp);
-      while (state.thumbDecoded.size > THUMB_DECODED_MAX) {
-        const oldestKey = state.thumbDecoded.keys().next().value;
-        try { state.thumbDecoded.get(oldestKey).close(); } catch {}
-        state.thumbDecoded.delete(oldestKey);
+      book.thumbDecoded.delete(pageNum);
+      book.thumbDecoded.set(pageNum, bmp);
+      while (book.thumbDecoded.size > THUMB_DECODED_MAX) {
+        const oldestKey = book.thumbDecoded.keys().next().value;
+        try { book.thumbDecoded.get(oldestKey).close(); } catch {}
+        book.thumbDecoded.delete(oldestKey);
       }
     }
 
     // Returns a Promise<ImageBitmap|null>, or null when no thumbnail exists for this page.
-    function decodeThumb(pageNum) {
-      if (state.thumbDecoding.has(pageNum)) return state.thumbDecoding.get(pageNum);
-      const blob = state.thumbBlobs.get(pageNum);
+    function decodeThumb(book, pageNum) {
+      if (book.thumbDecoding.has(pageNum)) return book.thumbDecoding.get(pageNum);
+      const blob = book.thumbBlobs.get(pageNum);
       if (!blob || typeof createImageBitmap !== 'function') return null;
-      const fileKey = state.fileKey;
       const promise = createImageBitmap(blob)
         .then((bmp) => {
-          if (state.fileKey !== fileKey) {
+          if (book.closed) {
             bmp.close();
             return null;
           }
-          rememberDecodedThumb(pageNum, bmp);
+          rememberDecodedThumb(book, pageNum, bmp);
           return bmp;
         })
         .catch(() => null)
-        .finally(() => state.thumbDecoding.delete(pageNum));
-      state.thumbDecoding.set(pageNum, promise);
+        .finally(() => book.thumbDecoding.delete(pageNum));
+      book.thumbDecoding.set(pageNum, promise);
       return promise;
     }
 
-    function captureThumbnail(pageNum, sharpBitmap) {
-      if (state.thumbBlobs.has(pageNum) || !state.fileKey) return;
-      const fileKey = state.fileKey;
+    function captureThumbnail(book, pageNum, sharpBitmap) {
+      if (book.thumbBlobs.has(pageNum) || !book.fileKey) return;
       const w = THUMB_WIDTH;
       const h = Math.max(1, Math.round((sharpBitmap.height / sharpBitmap.width) * w));
       const c = document.createElement('canvas');
@@ -1411,50 +1496,51 @@
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(sharpBitmap, 0, 0, w, h);
       // Reserve the slot synchronously so concurrent sharp renders do not encode twice
-      state.thumbBlobs.set(pageNum, null);
+      book.thumbBlobs.set(pageNum, null);
       if (typeof createImageBitmap === 'function') {
         createImageBitmap(c).then((bmp) => {
-          if (state.fileKey === fileKey) rememberDecodedThumb(pageNum, bmp);
+          if (!book.closed) rememberDecodedThumb(book, pageNum, bmp);
           else bmp.close();
         }).catch(() => {});
       }
       c.toBlob((blob) => {
         c.width = 0;
         c.height = 0;
-        if (state.fileKey !== fileKey) return;
+        if (book.closed) return;
         if (!blob) {
-          state.thumbBlobs.delete(pageNum);
+          book.thumbBlobs.delete(pageNum);
           return;
         }
-        state.thumbBlobs.set(pageNum, blob);
-        state.thumbPendingWrites.set(pageNum, blob);
-        if (!state.thumbFlushTimer) {
-          state.thumbFlushTimer = setTimeout(flushThumbnailWrites, THUMB_FLUSH_MS);
+        book.thumbBlobs.set(pageNum, blob);
+        book.thumbPendingWrites.set(pageNum, blob);
+        if (!book.thumbFlushTimer) {
+          book.thumbFlushTimer = setTimeout(() => flushThumbnailWrites(book), THUMB_FLUSH_MS);
         }
       }, 'image/jpeg', 0.72);
     }
 
-    function flushThumbnailWrites() {
-      clearTimeout(state.thumbFlushTimer);
-      state.thumbFlushTimer = null;
-      if (!state.fileKey || state.thumbPendingWrites.size === 0) return;
+    function flushThumbnailWrites(book) {
+      clearTimeout(book.thumbFlushTimer);
+      book.thumbFlushTimer = null;
+      if (!book.fileKey || book.thumbPendingWrites.size === 0) return;
       const records = [];
-      for (const [pageNum, blob] of state.thumbPendingWrites.entries()) {
-        records.push([thumbKey(state.fileKey, pageNum), blob]);
+      for (const [pageNum, blob] of book.thumbPendingWrites.entries()) {
+        records.push([thumbKey(book.fileKey, pageNum), blob]);
       }
-      state.thumbPendingWrites.clear();
+      book.thumbPendingWrites.clear();
       idbPutMany('thumbs', records);
     }
 
     // Paint the best placeholder we have into a slot without rendering the PDF. Returns true if
     // something was painted synchronously; may also paint later once a thumbnail finishes decoding.
     function paintThumbPlaceholder(slot, pageNum) {
-      const bmp = getDecodedThumb(pageNum);
+      const { book } = slot;
+      const bmp = getDecodedThumb(book, pageNum);
       if (bmp) {
         drawPlaceholderBitmap(slot, bmp);
         return true;
       }
-      const pending = decodeThumb(pageNum);
+      const pending = decodeThumb(book, pageNum);
       if (pending) {
         pending.then((decoded) => {
           // Only fill a still-empty canvas; never cover a draft or sharp render
@@ -1611,52 +1697,67 @@
       }
     }
 
-    let saveStudyDebounce = null;
-    function scheduleSaveStudyData() {
-      if (!state.fileKey) return;
+    function scheduleSaveStudyData(book = activeBook()) {
+      if (!book.fileKey) return;
       updateSidebarUI();
-      clearTimeout(saveStudyDebounce);
-      saveStudyDebounce = setTimeout(async () => {
-        state.studyData.lastLeftPage = state.panes.left.currentPage;
-        state.studyData.lastRightPage = state.panes.right.currentPage;
-        state.studyData.leftZoom = state.panes.left.zoom;
-        state.studyData.rightZoom = state.panes.right.zoom;
-        await idbPut('studyData', state.fileKey, state.studyData);
-
-        // Update bookshelf metadata entry
-        const existingBook = await idbGet('bookshelf', state.fileKey);
-        if (existingBook) {
-          existingBook.lastOpened = Date.now();
-          existingBook.lastLeftPage = state.panes.left.currentPage;
-          existingBook.lastRightPage = state.panes.right.currentPage;
-          await idbPut('bookshelf', state.fileKey, existingBook);
-        }
-      }, 250);
+      clearTimeout(book.saveTimer);
+      book.saveTimer = setTimeout(() => saveBookNow(book), 250);
     }
 
-    async function saveBookToShelf(fileKey, fileName, totalPages, blob) {
+    async function saveBookNow(book) {
+      clearTimeout(book.saveTimer);
+      if (!book.fileKey) return;
+      // With two PDFs open, each one only remembers the pane it is in
+      const position = {};
+      for (const [paneId, name] of [['left', 'Left'], ['right', 'Right']]) {
+        const pane = state.panes[paneId];
+        if (pane.book !== book) continue;
+        position[`last${name}Page`] = pane.currentPage;
+        book.studyData[`${paneId}Zoom`] = pane.zoom;
+      }
+      Object.assign(book.studyData, position);
+      await idbPut('studyData', book.fileKey, book.studyData);
+
+      // Update bookshelf metadata entry
+      const existingBook = await idbGet('bookshelf', book.fileKey);
+      if (existingBook) {
+        await idbPut('bookshelf', book.fileKey, { ...existingBook, ...position, lastOpened: Date.now() });
+      }
+    }
+
+    async function saveBookToShelf(book, blob) {
+      const { fileKey, fileName, totalPages, studyData } = book;
       const existing = await idbGet('bookshelf', fileKey);
-      const entry = {
+      await idbPut('bookshelf', fileKey, {
         ...(existing || {}),
         fileKey,
         fileName,
         totalPages,
         lastOpened: Date.now(),
-        lastLeftPage: state.studyData.lastLeftPage || 1,
-        lastRightPage: state.studyData.lastRightPage || 1,
-      };
-      await idbPut('bookshelf', fileKey, entry);
+        lastLeftPage: studyData.lastLeftPage || 1,
+        lastRightPage: studyData.lastRightPage || 1,
+      });
 
       // The PDF bytes are written at most once per book: skip if already stored
       // (always the case when the book was itself resumed from the shelf).
-      let hasBlob = (await idbCount('pdfBlobs', fileKey)) > 0;
-      if (!hasBlob && blob && blob.size <= MAX_SHELF_BLOB_BYTES) {
-        hasBlob = await idbPut('pdfBlobs', fileKey, blob);
+      if ((await idbCount('pdfBlobs', fileKey)) === 0 && blob && blob.size <= MAX_SHELF_BLOB_BYTES) {
+        await idbPut('pdfBlobs', fileKey, blob);
       }
-      if (hasBlob) {
-        await idbPut('lastFile', 'recent', { fileKey, fileName });
-      }
+      await saveSession();
       await refreshShelfBadge();
+    }
+
+    // Remembers which PDF(s) to reopen at startup
+    async function saveSession() {
+      const left = state.panes.left.book;
+      const right = hasTwoBooks() ? state.panes.right.book : null;
+      if (!left.fileKey || (await idbCount('pdfBlobs', left.fileKey)) === 0) return;
+      await idbPut('lastFile', 'recent', {
+        fileKey: left.fileKey,
+        fileName: left.fileName,
+        rightFileKey: right?.fileKey || null,
+        rightFileName: right?.fileName || null,
+      });
     }
 
     async function refreshShelfBadge() {
@@ -1891,34 +1992,34 @@
     }
 
     // ==================== PAGE LABEL HELPERS ====================
-    function getPrintedLabel(pdfPageNum) {
-      if (state.pageLabels && state.pageLabels[pdfPageNum - 1]) {
-        return state.pageLabels[pdfPageNum - 1];
+    function getPrintedLabel(pdfPageNum, book = activeBook()) {
+      if (book.pageLabels && book.pageLabels[pdfPageNum - 1]) {
+        return book.pageLabels[pdfPageNum - 1];
       }
-      const offsetPage = pdfPageNum - state.studyData.pageOffset + 1;
+      const offsetPage = pdfPageNum - book.studyData.pageOffset + 1;
       return offsetPage >= 1 ? String(offsetPage) : `i-${pdfPageNum}`;
     }
 
-    function resolveUserPageInput(rawInput) {
+    function resolveUserPageInput(rawInput, book) {
       const cleaned = String(rawInput).trim();
       if (!cleaned) return null;
 
       if (cleaned.startsWith('#')) {
         const num = parseInt(cleaned.slice(1), 10);
-        return !isNaN(num) ? Math.max(1, Math.min(state.totalPages, num)) : null;
+        return !isNaN(num) ? Math.max(1, Math.min(book.totalPages, num)) : null;
       }
 
-      if (state.labelToPageMap.size > 0) {
-        const matched = state.labelToPageMap.get(cleaned.toLowerCase());
+      if (book.labelToPageMap.size > 0) {
+        const matched = book.labelToPageMap.get(cleaned.toLowerCase());
         if (matched) return matched;
       }
 
       const num = parseInt(cleaned, 10);
       if (!isNaN(num)) {
-        if (!state.pageLabels) {
-          return Math.max(1, Math.min(state.totalPages, num + state.studyData.pageOffset - 1));
+        if (!book.pageLabels) {
+          return Math.max(1, Math.min(book.totalPages, num + book.studyData.pageOffset - 1));
         }
-        return Math.max(1, Math.min(state.totalPages, num));
+        return Math.max(1, Math.min(book.totalPages, num));
       }
       return null;
     }
@@ -1938,19 +2039,19 @@
     // indexer, background thumbnails) or all at once from the 'pageSizes' cache. A size change moves
     // every page below it, so relayouts are coalesced per frame and keep the page under the top of
     // each viewport fixed: mixed-size books (fold-outs, landscape tables) no longer jump while reading.
-    function notePageSize(pageNum, page) {
-      if (state.pageMeasured[pageNum]) return;
-      state.pageMeasured[pageNum] = 1;
-      state.measuredCount++;
+    function notePageSize(book, pageNum, page) {
+      if (book.pageMeasured[pageNum]) return;
+      book.pageMeasured[pageNum] = 1;
+      book.measuredCount++;
       const vp = page.getViewport({ scale: 1.0 });
-      if (Math.abs(vp.width - state.baseWidths[pageNum]) > 1 || Math.abs(vp.height - state.baseHeights[pageNum]) > 1) {
-        state.baseWidths[pageNum] = vp.width;
-        state.baseHeights[pageNum] = vp.height;
+      if (Math.abs(vp.width - book.baseWidths[pageNum]) > 1 || Math.abs(vp.height - book.baseHeights[pageNum]) > 1) {
+        book.baseWidths[pageNum] = vp.width;
+        book.baseHeights[pageNum] = vp.height;
         scheduleAnchoredRelayout();
       }
-      if (state.measuredCount >= state.totalPages && !state.pageSizesSaved) {
-        state.pageSizesSaved = true;
-        idbPut('pageSizes', state.fileKey, { w: Array.from(state.baseWidths), h: Array.from(state.baseHeights) });
+      if (book.measuredCount >= book.totalPages && !book.pageSizesSaved) {
+        book.pageSizesSaved = true;
+        idbPut('pageSizes', book.fileKey, { w: Array.from(book.baseWidths), h: Array.from(book.baseHeights) });
       }
     }
 
@@ -1959,7 +2060,6 @@
       state.relayoutPending = true;
       requestAnimationFrame(() => {
         state.relayoutPending = false;
-        if (!state.pdfDoc) return;
         relayoutPaneKeepingAnchor('left');
         relayoutPaneKeepingAnchor('right');
       });
@@ -1968,6 +2068,7 @@
     function relayoutPaneKeepingAnchor(paneId) {
       const pane = state.panes[paneId];
       const container = document.getElementById(`${paneId}-scroll-container`);
+      if (!pane.book.pdfDoc) return;
       const oldTops = pane.cumulativeTops;
       if (!oldTops) {
         recomputePaneLayout(paneId);
@@ -1990,228 +2091,297 @@
     }
 
     // ==================== 1. STRICT ON-DEMAND STREAMING PDF LOADER ====================
-    async function loadPdfBlob(fileOrBlob, fileName, isSample = false) {
+    // Opens a PDF. In the left pane (default) it fills both panes, unless the right pane has its own
+    // PDF, which then stays. paneId 'right' opens it beside the left one.
+    async function loadPdfBlob(blob, fileName, isSample = false, paneId = 'left') {
       const t0 = performance.now();
+      if (!state.panes.left.book.pdfDoc) paneId = 'left';
+      const pane = state.panes[paneId];
+      const token = ++pane.loadToken;
+      let book = null;
       try {
-        state.search.indexerSessionId++;
-        state.search.indexerRunning = false;
-        state.bgThumbSessionId++;
-
-        // Release the previous document (its pages, fonts and renderer worker). The shared
-        // pdf.js worker passed in via `worker:` is not owned by the document and stays warm.
-        const pdfjsLib = await window.pdfjsReady;
-        if (state.pdfDoc) {
-          const oldDoc = state.pdfDoc;
-          state.pdfDoc = null;
-          // pdf.js 4+: documents are torn down through their loading task. Never let a teardown
-          // failure block opening the next book.
-          try {
-            Promise.resolve(oldDoc.loadingTask.destroy()).catch(() => {});
-          } catch (err) {
-            console.warn('Previous document cleanup failed:', err);
-          }
+        await Promise.all(openBooks().map(saveBookNow));
+        // Already open in a pane: share that book, so there is only ever one copy of its notes
+        const fileKey = `${fileName}_${blob.size}_${blob.lastModified || 0}`;
+        const alreadyOpen = openBooks().find((b) => b.fileKey === fileKey);
+        book = alreadyOpen || (await openBook(blob, fileName, fileKey, isSample));
+        if (token !== pane.loadToken) {
+          // Another PDF was opened in this pane in the meantime
+          if (!alreadyOpen) closeBook(book);
+          return;
         }
+        if (paneId === 'right' && book.isNew) book.studyData.lastRightPage = 1;
 
-        resetThumbnails();
-        clearBitmapCache();
-        state.firstPaintPromise = new Promise((resolve) => { state.firstPaintResolve = resolve; });
-        if (state.activeBlobUrl) {
-          URL.revokeObjectURL(state.activeBlobUrl);
-        }
-        clearPaneMountedSlots('left');
-        clearPaneMountedSlots('right');
-
-        const blobUrl = URL.createObjectURL(fileOrBlob);
-        state.activeBlobUrl = blobUrl;
-
-        const { cdn } = window.PDFJS_CONFIG;
-        const loadingTask = pdfjsLib.getDocument({
-          url: blobUrl,
-          worker: getSharedPdfWorker(pdfjsLib),
-          rangeChunkSize: 65536,
-          disableAutoFetch: true,
-          disableStream: false,
-          // Resources for non-embedded fonts, CJK encodings, JPEG2000/JBIG2 images and ICC colour
-          cMapUrl: `${cdn}/cmaps/`,
-          standardFontDataUrl: `${cdn}/standard_fonts/`,
-          wasmUrl: `${cdn}/wasm/`,
-          iccUrl: `${cdn}/iccs/`,
-        });
-
-        const pdfDoc = await loadingTask.promise;
-        state.pdfDoc = pdfDoc;
-        state.fileName = fileName;
-        state.totalPages = pdfDoc.numPages;
-
-        const lastMod = fileOrBlob.lastModified || 0;
-        state.fileKey = `${fileName}_${fileOrBlob.size}_${lastMod}`;
-
-        // Lazy Page Sizing: Measure ONLY Page 1 upfront
-        const firstPage = await pdfDoc.getPage(1);
-        const firstVp = firstPage.getViewport({ scale: 1.0 });
-        const defaultW = firstVp.width || 612;
-        const defaultH = firstVp.height || 792;
-
-        state.baseWidths = new Float32Array(state.totalPages + 1);
-        state.baseHeights = new Float32Array(state.totalPages + 1);
-        state.pageMeasured = new Uint8Array(state.totalPages + 1);
-
-        state.baseWidths.fill(defaultW);
-        state.baseHeights.fill(defaultH);
-        state.pageMeasured[1] = 1;
-        state.measuredCount = 1;
-        state.pageSizesSaved = false;
-
-        // Restore study data, cached page sizes and persisted thumbnails from IndexedDB in parallel
-        const [savedStudy, savedSizes] = await Promise.all([
-          idbGet('studyData', state.fileKey),
-          idbGet('pageSizes', state.fileKey),
-          loadThumbnailsForBook(state.fileKey),
-        ]);
-        if (savedSizes && savedSizes.w?.length === state.totalPages + 1 && savedSizes.h?.length === state.totalPages + 1) {
-          state.baseWidths.set(savedSizes.w);
-          state.baseHeights.set(savedSizes.h);
-          state.pageMeasured.fill(1);
-          state.measuredCount = state.totalPages;
-          state.pageSizesSaved = true;
-        }
-        if (savedStudy) {
-          state.studyData = {
-            pageOffset: savedStudy.pageOffset || 1,
-            lastLeftPage: savedStudy.lastLeftPage || 1,
-            lastRightPage: savedStudy.lastRightPage || Math.min(2, state.totalPages),
-            leftZoom: savedStudy.leftZoom || null,
-            rightZoom: savedStudy.rightZoom || null,
-            bookmarks: savedStudy.bookmarks || [],
-            highlights: savedStudy.highlights || [],
-            stamps: savedStudy.stamps || [],
-            notes: savedStudy.notes || [],
-            pinnedFormulas: savedStudy.pinnedFormulas || [],
-            scratchpad: savedStudy.scratchpad || '',
-            scratchpadMath: savedStudy.scratchpadMath || null,
-          };
-        } else if (isSample) {
-          state.studyData = {
-            pageOffset: 3,
-            lastLeftPage: 3,
-            lastRightPage: 5,
-            leftZoom: null,
-            rightZoom: null,
-            bookmarks: [
-              { id: 'bm-link-1', label: 'Ch. 1 Exercises ↔ Appendix A Answers', leftPage: 3, rightPage: 5 },
-              { id: 'bm-link-2', label: 'Ch. 2 Exercises ↔ Appendix B Answers', leftPage: 4, rightPage: 6 },
-              { id: 'bm-single-1', label: 'Core Theorem & Formula Box', page: 2 },
-            ],
-            highlights: [],
-            stamps: [],
-            notes: [],
-            pinnedFormulas: [],
-            scratchpad: '1.1: f(x) = 4x^3 - 7x^2 + 5x - 9 => f\'(x) = 12x^2 - 14x + 5\n1.3: chain rule outer 5(3x^2+4)^4 * inner 6x',
-          };
-        } else {
-          state.studyData = {
-            pageOffset: 1,
-            lastLeftPage: 1,
-            lastRightPage: Math.min(2, state.totalPages),
-            leftZoom: null,
-            rightZoom: null,
-            bookmarks: [],
-            highlights: [],
-            stamps: [],
-            notes: [],
-            pinnedFormulas: [],
-            scratchpad: '',
-            scratchpadMath: null,
-          };
-        }
-
-        state.missedReviewIdx = -1;
-
-        // Extract Native Page Labels & Cached/Parsed Chapter Outline
-        await Promise.all([
-          extractNativePageLabels(pdfDoc),
-          extractNativeOutline(pdfDoc, state.fileKey),
-        ]);
-
-        // Update Header & Scratchpad UI
         document.getElementById('empty-state').classList.add('hidden');
-        document.getElementById('doc-title-display').textContent = fileName;
-        document.getElementById('page-offset-input').value = state.studyData.pageOffset;
-        document.getElementById('left-total-pages').textContent = state.totalPages;
-        document.getElementById('right-total-pages').textContent = state.totalPages;
-        renderScratchpad();
-
-        const offsetWrap = document.getElementById('page-offset-wrapper');
-        if (state.pageLabels && state.pageLabels.length > 0) {
-          offsetWrap.classList.add('opacity-50');
-          offsetWrap.title = 'Native PDF Page Labels detected automatically';
-        } else {
-          offsetWrap.classList.remove('opacity-50');
-        }
-
-        const leftViewportW = Math.max(320, document.getElementById('left-scroll-container').clientWidth - 40);
-        const fitZoom = Math.max(0.5, Math.min(1.6, +(leftViewportW / defaultW).toFixed(2)));
-
-        state.panes.left.zoom = state.studyData.leftZoom || fitZoom;
-        state.panes.right.zoom = state.studyData.rightZoom || fitZoom;
-
-        recomputePaneLayout('left');
-        recomputePaneLayout('right');
-
-        jumpPaneToPage('left', state.studyData.lastLeftPage, 'instant');
-        jumpPaneToPage('right', state.studyData.lastRightPage, 'instant');
-
-        renderPinnedFormulasBar();
-        updateSidebarUI();
+        if (paneId === 'right' && state.viewMode === 'single') document.getElementById('btn-view-split').click();
+        placeBook(book, paneId);
 
         const loadMs = Math.round(performance.now() - t0);
-        showToast(`Streamed ${state.totalPages} pages in ${loadMs}ms`, 'success');
+        showToast(`Streamed ${book.totalPages} pages in ${loadMs}ms`, 'success');
 
         // Persist book to IndexedDB Bookshelf
-        saveBookToShelf(state.fileKey, fileName, state.totalPages, fileOrBlob);
+        saveBookToShelf(book, blob);
 
         // Full-text search index: loads from cache, or builds during idle time after first paint.
         // When it finishes, background thumbnail generation for the whole book takes over.
-        initFullTextSearchIndex();
+        if (!alreadyOpen) initFullTextSearchIndex(book);
       } catch (err) {
         console.error('PDF load failed:', err);
-        showToast('Failed to load PDF file.', 'warn');
+        if (token === pane.loadToken) showToast('Failed to load PDF file.', 'warn');
       }
     }
 
-    // ==================== NATIVE PAGE LABELS & CACHED CHAPTER OUTLINE ====================
-    async function extractNativePageLabels(pdfDoc) {
-      state.pageLabels = null;
-      state.labelToPageMap.clear();
+    // Parses a PDF and restores its saved data, without touching what is on screen.
+    async function openBook(blob, fileName, fileKey, isSample) {
+      const pdfjsLib = await window.pdfjsReady;
+      const book = createBook();
+      book.fileName = fileName;
+      book.fileKey = fileKey;
+      book.activeBlobUrl = URL.createObjectURL(blob);
+      book.firstPaintPromise = new Promise((resolve) => { book.firstPaintResolve = resolve; });
+
+      const { cdn } = window.PDFJS_CONFIG;
+      const loadingTask = pdfjsLib.getDocument({
+        url: book.activeBlobUrl,
+        worker: getSharedPdfWorker(pdfjsLib),
+        rangeChunkSize: 65536,
+        disableAutoFetch: true,
+        disableStream: false,
+        // Resources for non-embedded fonts, CJK encodings, JPEG2000/JBIG2 images and ICC colour
+        cMapUrl: `${cdn}/cmaps/`,
+        standardFontDataUrl: `${cdn}/standard_fonts/`,
+        wasmUrl: `${cdn}/wasm/`,
+        iccUrl: `${cdn}/iccs/`,
+      });
+
       try {
-        const labels = await pdfDoc.getPageLabels();
+        book.pdfDoc = await loadingTask.promise;
+      } catch (err) {
+        closeBook(book);
+        throw err;
+      }
+      book.totalPages = book.pdfDoc.numPages;
+
+      // Lazy Page Sizing: Measure ONLY Page 1 upfront
+      const firstPage = await book.pdfDoc.getPage(1);
+      const firstVp = firstPage.getViewport({ scale: 1.0 });
+      book.baseWidths = new Float32Array(book.totalPages + 1).fill(firstVp.width || 612);
+      book.baseHeights = new Float32Array(book.totalPages + 1).fill(firstVp.height || 792);
+      book.pageMeasured = new Uint8Array(book.totalPages + 1);
+      book.pageMeasured[1] = 1;
+      book.measuredCount = 1;
+
+      // Restore study data, cached page sizes and persisted thumbnails from IndexedDB in parallel,
+      // along with the native page labels and chapter outline
+      const [savedStudy, savedSizes] = await Promise.all([
+        idbGet('studyData', fileKey),
+        idbGet('pageSizes', fileKey),
+        loadThumbnailsForBook(book),
+        extractNativePageLabels(book),
+        extractNativeOutline(book),
+      ]);
+      if (savedSizes && savedSizes.w?.length === book.totalPages + 1 && savedSizes.h?.length === book.totalPages + 1) {
+        book.baseWidths.set(savedSizes.w);
+        book.baseHeights.set(savedSizes.h);
+        book.pageMeasured.fill(1);
+        book.measuredCount = book.totalPages;
+        book.pageSizesSaved = true;
+      }
+      book.isNew = !savedStudy;
+      if (savedStudy) {
+        book.studyData = {
+          pageOffset: savedStudy.pageOffset || 1,
+          lastLeftPage: savedStudy.lastLeftPage || 1,
+          lastRightPage: savedStudy.lastRightPage || Math.min(2, book.totalPages),
+          leftZoom: savedStudy.leftZoom || null,
+          rightZoom: savedStudy.rightZoom || null,
+          bookmarks: savedStudy.bookmarks || [],
+          highlights: savedStudy.highlights || [],
+          stamps: savedStudy.stamps || [],
+          notes: savedStudy.notes || [],
+          pinnedFormulas: savedStudy.pinnedFormulas || [],
+          scratchpad: savedStudy.scratchpad || '',
+          scratchpadMath: savedStudy.scratchpadMath || null,
+        };
+      } else if (isSample) {
+        book.studyData = {
+          pageOffset: 3,
+          lastLeftPage: 3,
+          lastRightPage: 5,
+          leftZoom: null,
+          rightZoom: null,
+          bookmarks: [
+            { id: 'bm-link-1', label: 'Ch. 1 Exercises ↔ Appendix A Answers', leftPage: 3, rightPage: 5 },
+            { id: 'bm-link-2', label: 'Ch. 2 Exercises ↔ Appendix B Answers', leftPage: 4, rightPage: 6 },
+            { id: 'bm-single-1', label: 'Core Theorem & Formula Box', page: 2 },
+          ],
+          highlights: [],
+          stamps: [],
+          notes: [],
+          pinnedFormulas: [],
+          scratchpad: '1.1: f(x) = 4x^3 - 7x^2 + 5x - 9 => f\'(x) = 12x^2 - 14x + 5\n1.3: chain rule outer 5(3x^2+4)^4 * inner 6x',
+        };
+      } else {
+        book.studyData = {
+          pageOffset: 1,
+          lastLeftPage: 1,
+          lastRightPage: Math.min(2, book.totalPages),
+          leftZoom: null,
+          rightZoom: null,
+          bookmarks: [],
+          highlights: [],
+          stamps: [],
+          notes: [],
+          pinnedFormulas: [],
+          scratchpad: '',
+          scratchpadMath: null,
+        };
+      }
+      return book;
+    }
+
+    // Shows an open book in a pane (in both, when they were sharing one and `paneId` is 'left') and
+    // closes whichever book is no longer visible.
+    function placeBook(book, paneId) {
+      const before = openBooks();
+      const targets = paneId === 'left' && !hasTwoBooks() ? ['left', 'right'] : [paneId];
+      for (const id of targets) {
+        clearPaneMountedSlots(id);
+        state.panes[id].book = book;
+        state.panes[id].currentPage = 1;
+      }
+      const after = openBooks();
+      before.filter((b) => !after.includes(b)).forEach(closeBook);
+
+      const { studyData } = book;
+      for (const id of targets) {
+        const pane = state.panes[id];
+        const viewW = Math.max(320, document.getElementById(`${id}-scroll-container`).clientWidth - 40);
+        const fitZoom = Math.max(0.5, Math.min(1.6, +(viewW / book.baseWidths[1]).toFixed(2)));
+        pane.zoom = studyData[`${id}Zoom`] || fitZoom;
+        recomputePaneLayout(id);
+        jumpPaneToPage(id, id === 'left' ? studyData.lastLeftPage : studyData.lastRightPage, 'instant');
+      }
+      state.activePane = paneId;
+      refreshBookUI();
+    }
+
+    // Releases a book's document (its pages, fonts and renderer worker). The shared pdf.js worker is
+    // not owned by the document and stays warm. A teardown failure must never block the next book.
+    function closeBook(book) {
+      if (book.closed) return;
+      book.closed = true;
+      releaseThumbnails(book);
+      releaseBitmaps(book);
+      try {
+        Promise.resolve(book.pdfDoc?.loadingTask.destroy()).catch(() => {});
+      } catch (err) {
+        console.warn('Previous document cleanup failed:', err);
+      }
+      if (book.activeBlobUrl) URL.revokeObjectURL(book.activeBlobUrl);
+    }
+
+    async function closeSecondPdf() {
+      if (!hasTwoBooks()) return;
+      await saveBookNow(state.panes.right.book);
+      placeBook(state.panes.left.book, 'right');
+      setActivePane('left');
+      saveSession();
+      showToast('Both panes show the same PDF again');
+    }
+
+    // Exchanges the two PDFs, each keeping its page and zoom
+    function swapBooks() {
+      const { left, right } = state.panes;
+      const views = { left: [right.book, right.currentPage, right.zoom], right: [left.book, left.currentPage, left.zoom] };
+      for (const id of ['left', 'right']) clearPaneMountedSlots(id);
+      for (const id of ['left', 'right']) [state.panes[id].book, state.panes[id].currentPage, state.panes[id].zoom] = views[id];
+      for (const id of ['left', 'right']) {
+        recomputePaneLayout(id);
+        jumpPaneToPage(id, views[id][1], 'instant');
+      }
+      state.activePane = state.activePane === 'left' ? 'right' : 'left';
+      refreshBookUI();
+      saveSession();
+      showToast('Swapped the two PDFs');
+    }
+
+    // The sidebar, search and page-offset box always describe one book: the active pane's.
+    function setActivePane(paneId) {
+      if (state.activePane === paneId) return;
+      const changesBook = hasTwoBooks();
+      state.activePane = paneId;
+      if (changesBook) refreshActiveBookUI();
+    }
+
+    function refreshActiveBookUI() {
+      const book = activeBook();
+      const two = hasTwoBooks();
+      document.body.classList.toggle('two-pdfs', two);
+      document.body.dataset.activePane = state.activePane;
+      document.getElementById('sidebar-book-name').textContent =
+        `${state.activePane === 'left' ? 'Left' : 'Right'}: ${book.fileName}`;
+
+      document.getElementById('page-offset-input').value = book.studyData.pageOffset;
+      const offsetWrap = document.getElementById('page-offset-wrapper');
+      const hasLabels = Boolean(book.pageLabels?.length);
+      offsetWrap.classList.toggle('opacity-50', hasLabels);
+      offsetWrap.title = hasLabels ? 'Native PDF Page Labels detected automatically' : '';
+
+      renderOutlineUI();
+      updateSidebarUI();
+      updateIndexStatusPill();
+      if (state.search.query) executeSearch(false);
+    }
+
+    // Everything outside the pages themselves that depends on which books are open
+    function refreshBookUI() {
+      const two = hasTwoBooks();
+      const { left, right } = state.panes;
+      const title = two ? `${left.book.fileName} | ${right.book.fileName}` : left.book.fileName;
+      document.getElementById('doc-title-display').textContent = title;
+      document.getElementById('doc-title-display').title = title;
+      for (const id of ['left', 'right']) {
+        document.getElementById(`${id}-total-pages`).textContent = state.panes[id].book.totalPages;
+        document.getElementById(`${id}-file-name`).textContent = state.panes[id].book.fileName;
+      }
+      renderScratchpad();
+      renderPinnedFormulasBar();
+      refreshActiveBookUI();
+    }
+
+    // ==================== NATIVE PAGE LABELS & CACHED CHAPTER OUTLINE ====================
+    async function extractNativePageLabels(book) {
+      book.pageLabels = null;
+      book.labelToPageMap.clear();
+      try {
+        const labels = await book.pdfDoc.getPageLabels();
         if (Array.isArray(labels) && labels.length > 0) {
-          state.pageLabels = labels;
+          book.pageLabels = labels;
           labels.forEach((lbl, idx) => {
-            if (lbl && !state.labelToPageMap.has(lbl.toLowerCase())) {
-              state.labelToPageMap.set(lbl.toLowerCase(), idx + 1);
+            if (lbl && !book.labelToPageMap.has(lbl.toLowerCase())) {
+              book.labelToPageMap.set(lbl.toLowerCase(), idx + 1);
             }
           });
         }
       } catch {
-        state.pageLabels = null;
+        book.pageLabels = null;
       }
     }
 
-    async function extractNativeOutline(pdfDoc, fileKey) {
-      state.outlineItems = [];
+    async function extractNativeOutline(book) {
+      const { pdfDoc, fileKey } = book;
+      book.outlineItems = [];
       // Check IndexedDB outline cache first so 600-page nested outlines resolve in <5ms
       const cachedOutline = await idbGet('outlineCache', fileKey);
       if (Array.isArray(cachedOutline)) {
-        state.outlineItems = cachedOutline;
-        renderOutlineUI();
+        book.outlineItems = cachedOutline;
         return;
       }
 
       try {
         const rawOutline = await pdfDoc.getOutline();
         if (!rawOutline || rawOutline.length === 0) {
-          renderOutlineUI();
           return;
         }
 
@@ -2243,12 +2413,11 @@
         };
 
         await walk(rawOutline, 0);
-        state.outlineItems = flat;
+        book.outlineItems = flat;
         idbPut('outlineCache', fileKey, flat);
       } catch {
-        state.outlineItems = [];
+        book.outlineItems = [];
       }
-      renderOutlineUI();
     }
 
     function renderOutlineUI() {
@@ -2286,7 +2455,7 @@
           return `
             <div style="padding-left: ${8 + indentPx}px"
               class="group flex items-center justify-between gap-1.5 py-1.5 pr-2 rounded-lg hover:bg-slate-500/10 transition">
-              <button ${item.page ? `onclick="jumpPaneToPage('left', ${item.page})"` : 'disabled'}
+              <button ${item.page ? `onclick="goToPage('left', ${item.page})"` : 'disabled'}
                 class="text-left flex-1 min-w-0 text-xs leading-snug truncate ${
                   isTopChapter ? 'font-semibold' : 'opacity-85'
                 } hover:text-indigo-500">
@@ -2296,9 +2465,9 @@
                 item.page
                   ? `<div class="flex items-center gap-1 shrink-0">
                       <span class="text-[10px] font-mono tabular-nums opacity-60 mr-0.5">${escapeHtml(label)}</span>
-                      <button onclick="jumpPaneToPage('left', ${item.page})" title="Open in Left Pane"
+                      <button onclick="goToPage('left', ${item.page})" title="Open in Left Pane" data-go="left"
                         class="opacity-0 group-hover:opacity-100 w-5 h-5 rounded bg-indigo-500/15 hover:bg-indigo-600 text-indigo-600 hover:text-white text-[10px] font-bold transition">L</button>
-                      <button onclick="jumpPaneToPage('right', ${item.page})" title="Open in Right Pane"
+                      <button onclick="goToPage('right', ${item.page})" title="Open in Right Pane" data-go="right"
                         class="opacity-0 group-hover:opacity-100 w-5 h-5 rounded bg-emerald-500/15 hover:bg-emerald-600 text-emerald-600 hover:text-white text-[10px] font-bold transition">R</button>
                     </div>`
                   : ''
@@ -2310,24 +2479,25 @@
 
     // ==================== 2. VELOCITY-GATED DOM VIRTUALIZATION & 0.4x DRAFT-FIRST ====================
     function recomputePaneLayout(paneId) {
+      const { book } = state.panes[paneId];
       const pane = state.panes[paneId];
       const spacer = document.getElementById(`${paneId}-virtual-spacer`);
       const zoom = pane.zoom;
 
       document.getElementById(`${paneId}-zoom-label`).textContent = `${Math.round(zoom * 100)}%`;
 
-      const cumTops = new Float64Array(state.totalPages + 2);
+      const cumTops = new Float64Array(book.totalPages + 2);
       let y = PAGE_GAP;
       let maxW = 0;
 
-      for (let p = 1; p <= state.totalPages; p++) {
+      for (let p = 1; p <= book.totalPages; p++) {
         cumTops[p] = y;
-        const w = Math.round(state.baseWidths[p] * zoom);
-        const h = Math.round(state.baseHeights[p] * zoom);
+        const w = Math.round(book.baseWidths[p] * zoom);
+        const h = Math.round(book.baseHeights[p] * zoom);
         if (w > maxW) maxW = w;
         y += h + PAGE_GAP;
       }
-      cumTops[state.totalPages + 1] = y;
+      cumTops[book.totalPages + 1] = y;
 
       pane.cumulativeTops = cumTops;
       pane.totalHeight = y;
@@ -2353,10 +2523,11 @@
     }
 
     function findPageAtScrollY(paneId, y) {
+      const { book } = state.panes[paneId];
       const cumTops = state.panes[paneId].cumulativeTops;
       if (!cumTops) return 1;
       let low = 1;
-      let high = state.totalPages;
+      let high = book.totalPages;
       while (low < high) {
         const mid = (low + high + 1) >> 1;
         if (cumTops[mid] <= y) low = mid;
@@ -2366,7 +2537,8 @@
     }
 
     function updateVirtualizedPane(paneId, settled = false) {
-      if (!state.pdfDoc) return;
+      const { book } = state.panes[paneId];
+      if (!book.pdfDoc) return;
       const pane = state.panes[paneId];
       const container = document.getElementById(`${paneId}-scroll-container`);
       const spacer = document.getElementById(`${paneId}-virtual-spacer`);
@@ -2384,7 +2556,7 @@
       const firstVisible = findPageAtScrollY(paneId, Math.max(0, scrollTop));
       const lastVisible = findPageAtScrollY(paneId, scrollTop + viewH);
       const startPage = Math.max(1, firstVisible - OVERSCAN);
-      const endPage = Math.min(state.totalPages, lastVisible + OVERSCAN);
+      const endPage = Math.min(book.totalPages, lastVisible + OVERSCAN);
 
       // 1. Unmount off-screen pages, cancel in-flight renderTasks, and free GPU canvas memory
       for (const [pageNum, slot] of pane.mountedSlots.entries()) {
@@ -2408,8 +2580,8 @@
       for (let pageNum = startPage; pageNum <= endPage; pageNum++) {
         let slot = pane.mountedSlots.get(pageNum);
         const topPx = pane.cumulativeTops[pageNum];
-        const wPx = Math.round(state.baseWidths[pageNum] * pane.zoom);
-        const hPx = Math.round(state.baseHeights[pageNum] * pane.zoom);
+        const wPx = Math.round(book.baseWidths[pageNum] * pane.zoom);
+        const hPx = Math.round(book.baseHeights[pageNum] * pane.zoom);
 
         if (!slot) {
           const el = document.createElement('div');
@@ -2438,6 +2610,7 @@
           spacer.appendChild(el);
 
           slot = {
+            book,
             el,
             canvas,
             textLayer,
@@ -2467,7 +2640,7 @@
 
         const sharpIsCurrent = slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom;
         if (!sharpIsCurrent) {
-          const cachedEntry = getCachedBitmap(pageNum, pane.zoom);
+          const cachedEntry = getCachedBitmap(book, pageNum, pane.zoom);
           if (cachedEntry) {
             // 1) Sharp bitmap already cached (rendered by the other pane or by prefetch): instant blit
             blitSharpEntry(slot, cachedEntry, pane.zoom);
@@ -2477,10 +2650,10 @@
             // the sharp render lands, instead of paying for a throwaway draft render.
             const paintedThumb = paintThumbPlaceholder(slot, pageNum);
             if (!paintedThumb) {
-              const thumbExists = Boolean(state.thumbBlobs.get(pageNum));
+              const thumbExists = Boolean(book.thumbBlobs.get(pageNum));
               if (highVelocityScrub || settled || slot.pendingSharpKey || thumbExists) {
                 // Fast scrub, or a sharp render / thumbnail decode is coming: label only, no draft
-                showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
+                showDraftBadge(slot, `p.${getPrintedLabel(pageNum, book)}`);
               } else if (!slot.draftPending) {
                 // 3) Scrolling at reading speed onto a never-seen page: quick low-res draft
                 renderDraftPass(paneId, pageNum, slot);
@@ -2495,7 +2668,7 @@
           if (!(slot.renderTier === 'sharp' && slot.renderedZoom === pane.zoom)) {
             renderSharpPass(paneId, pageNum, slot, pane.zoom);
           }
-          if (pageNeedsDetail(pageNum, pane.zoom)) {
+          if (pageNeedsDetail(book, pageNum, pane.zoom)) {
             renderDetailPass(paneId, pageNum, slot, pane.zoom);
           } else if (slot.detail || slot.detailTask) {
             removeDetail(slot);
@@ -2528,14 +2701,15 @@
       }
     }
 
-    function resolveFirstPaint() {
-      if (state.firstPaintResolve) {
-        state.firstPaintResolve();
-        state.firstPaintResolve = null;
+    function resolveFirstPaint(book) {
+      if (book.firstPaintResolve) {
+        book.firstPaintResolve();
+        book.firstPaintResolve = null;
       }
     }
 
     function blitSharpEntry(slot, entry, zoom) {
+      const { book } = slot;
       // Invalidate any in-flight draft so it cannot overwrite the sharp image
       slot.draftGen++;
       slot.draftPending = false;
@@ -2556,34 +2730,34 @@
       slot.renderTier = 'sharp';
       slot.renderedZoom = zoom;
       removeDraftBadge(slot);
-      resolveFirstPaint();
+      resolveFirstPaint(book);
       return true;
     }
 
     // Measures a page's true size the first time it is touched (layout starts from page 1's size).
-    async function ensurePageMeasured(pageNum) {
-      if (state.pageMeasured[pageNum]) return;
-      const page = await state.pdfDoc.getPage(pageNum);
-      notePageSize(pageNum, page);
+    async function ensurePageMeasured(book, pageNum) {
+      if (book.pageMeasured[pageNum]) return;
+      const page = await book.pdfDoc.getPage(pageNum);
+      notePageSize(book, pageNum, page);
     }
 
     // Deduplicated HiDPI sharp renderer that produces an ImageBitmap shared across Left & Right panes
     // (and with the idle prefetcher). Every sharp render also yields the page's thumbnail.
-    function getOrRenderSharpBitmap(pageNum, zoom) {
-      const cached = getCachedBitmap(pageNum, zoom);
+    function getOrRenderSharpBitmap(book, pageNum, zoom) {
+      const cached = getCachedBitmap(book, pageNum, zoom);
       if (cached) return Promise.resolve(cached);
 
-      const key = getBitmapCacheKey(pageNum, zoom);
+      const key = getBitmapCacheKey(book, pageNum, zoom);
       if (state.inflightSharpRenders.has(key)) {
         return state.inflightSharpRenders.get(key);
       }
 
-      const pdfDoc = state.pdfDoc;
+      const pdfDoc = book.pdfDoc;
       const promise = (async () => {
         try {
           const page = await pdfDoc.getPage(pageNum);
-          notePageSize(pageNum, page);
-          const viewport = page.getViewport({ scale: getSharpScale(pageNum, zoom) });
+          notePageSize(book, pageNum, page);
+          const viewport = page.getViewport({ scale: getSharpScale(book, pageNum, zoom) });
 
           const offscreen = document.createElement('canvas');
           offscreen.width = Math.max(1, Math.floor(viewport.width));
@@ -2592,7 +2766,7 @@
           // Passing `canvas` (not a context) lets pdf.js rasterize in its renderer worker
           await page.render({ canvas: offscreen, viewport, background: '#ffffff' }).promise;
 
-          if (typeof createImageBitmap !== 'function' || state.pdfDoc !== pdfDoc) {
+          if (typeof createImageBitmap !== 'function' || book.closed) {
             offscreen.width = 0;
             offscreen.height = 0;
             return null;
@@ -2600,12 +2774,12 @@
           const bmp = await createImageBitmap(offscreen);
           offscreen.width = 0;
           offscreen.height = 0;
-          if (state.pdfDoc !== pdfDoc) {
+          if (book.closed) {
             bmp.close();
             return null;
           }
-          captureThumbnail(pageNum, bmp);
-          return putCachedBitmap(pageNum, zoom, bmp);
+          captureThumbnail(book, pageNum, bmp);
+          return putCachedBitmap(book, pageNum, zoom, bmp);
         } finally {
           if (state.inflightSharpRenders.get(key) === promise) {
             state.inflightSharpRenders.delete(key);
@@ -2618,12 +2792,13 @@
     }
 
     async function renderDraftPass(paneId, pageNum, slot) {
+      const { book } = slot;
       const gen = ++slot.draftGen;
       slot.draftPending = true;
       showDraftBadge(slot, '0.4x preview');
       try {
-        const page = await state.pdfDoc.getPage(pageNum);
-        await ensurePageMeasured(pageNum);
+        const page = await book.pdfDoc.getPage(pageNum);
+        await ensurePageMeasured(book, pageNum);
         // Abort if unmounted, superseded, or something better already painted
         if (gen !== slot.draftGen || !slot.el.isConnected || slot.renderTier !== 'none') return;
 
@@ -2648,15 +2823,16 @@
     }
 
     async function renderSharpPass(paneId, pageNum, slot, zoom) {
-      const key = getBitmapCacheKey(pageNum, zoom);
+      const { book } = slot;
+      const key = getBitmapCacheKey(book, pageNum, zoom);
       if (slot.pendingSharpKey === key) return;
       slot.pendingSharpKey = key;
-      if (slot.renderTier === 'none') showDraftBadge(slot, `p.${getPrintedLabel(pageNum)}`);
+      if (slot.renderTier === 'none') showDraftBadge(slot, `p.${getPrintedLabel(pageNum, book)}`);
       try {
         // Measure before rendering so the bitmap is drawn synchronously once it arrives
         // (no await between cache insert and draw, so it cannot be evicted in between).
-        await ensurePageMeasured(pageNum);
-        const entry = await getOrRenderSharpBitmap(pageNum, zoom);
+        await ensurePageMeasured(book, pageNum);
+        const entry = await getOrRenderSharpBitmap(book, pageNum, zoom);
         if (!entry || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
         blitSharpEntry(slot, entry, zoom);
       } catch (err) {
@@ -2687,6 +2863,7 @@
     }
 
     async function renderDetailPass(paneId, pageNum, slot, zoom) {
+      const { book } = slot;
       const container = document.getElementById(`${paneId}-scroll-container`);
       const cRect = container.getBoundingClientRect();
       const sRect = slot.el.getBoundingClientRect();
@@ -2719,13 +2896,13 @@
         try { slot.detailTask.cancel(); } catch {}
         slot.detailTask = null;
       }
-      const pdfDoc = state.pdfDoc;
+      const pdfDoc = book.pdfDoc;
       let canvas = null;
       try {
         const page = await pdfDoc.getPage(pageNum);
         if (gen !== slot.detailGen || !slot.el.isConnected || state.panes[paneId].zoom !== zoom) return;
         // Scale from the slot's real CSS width so the overlay matches the base image exactly
-        const scale = (pageW / state.baseWidths[pageNum]) * dpr;
+        const scale = (pageW / book.baseWidths[pageNum]) * dpr;
         const viewport = page.getViewport({ scale, offsetX: -x * dpr, offsetY: -y * dpr });
         canvas = document.createElement('canvas');
         canvas.className = 'detail-canvas';
@@ -2753,7 +2930,7 @@
         slot.detail = { canvas, zoom, x, y, w, h };
       } catch (err) {
         if (canvas) canvas.width = 0;
-        if (err?.name !== 'RenderingCancelledException' && pdfDoc === state.pdfDoc) {
+        if (err?.name !== 'RenderingCancelledException' && !book.closed) {
           console.warn(`Detail render error p.${pageNum}:`, err);
         }
       }
@@ -2761,9 +2938,10 @@
 
     // On-Demand Text Layer Mounting (only when stationary)
     async function mountSlotTextLayer(paneId, pageNum, slot, zoom) {
+      const { book } = slot;
       if (slot.textLayerMounted) return;
       slot.textLayerMounted = true;
-      const pdfDoc = state.pdfDoc;
+      const pdfDoc = book.pdfDoc;
       try {
         const page = await pdfDoc.getPage(pageNum);
         if (!state.panes[paneId].mountedSlots.has(pageNum)) return;
@@ -2776,7 +2954,7 @@
         await textLayer.render();
       } catch (err) {
         // Errors from a document that has since been closed are expected; report the rest
-        if (pdfDoc === state.pdfDoc) console.warn(`Text layer error p.${pageNum}:`, err);
+        if (!book.closed) console.warn(`Text layer error p.${pageNum}:`, err);
       }
     }
 
@@ -2815,19 +2993,20 @@
 
       for (const paneId of activePaneIds()) {
         const pane = state.panes[paneId];
+        const { book } = pane;
         if (!pane.cumulativeTops) continue;
         const { first, last } = getVisiblePageRange(paneId);
-        for (let p = Math.max(1, first - OVERSCAN); p <= Math.min(state.totalPages, last + OVERSCAN); p++) {
-          visibleBytes += estimatePageBitmapBytes(p, pane.zoom);
+        for (let p = Math.max(1, first - OVERSCAN); p <= Math.min(book.totalPages, last + OVERSCAN); p++) {
+          visibleBytes += estimatePageBitmapBytes(book, p, pane.zoom);
         }
-        perPageBytes = Math.max(perPageBytes, estimatePageBitmapBytes(pane.currentPage, pane.zoom));
+        perPageBytes = Math.max(perPageBytes, estimatePageBitmapBytes(book, pane.currentPage, pane.zoom));
 
         const fwdStart = last + OVERSCAN + 1;
         const backStart = first - OVERSCAN - 1;
         const [aheadStart, behindStart] = pane.scrollDir >= 0 ? [fwdStart, backStart] : [backStart, fwdStart];
         const step = pane.scrollDir >= 0 ? 1 : -1;
-        for (let i = 0; i < PREFETCH_AHEAD; i++) ahead.push({ pageNum: aheadStart + step * i, zoom: pane.zoom });
-        for (let i = 0; i < PREFETCH_BEHIND; i++) behind.push({ pageNum: behindStart - step * i, zoom: pane.zoom });
+        for (let i = 0; i < PREFETCH_AHEAD; i++) ahead.push({ book, pageNum: aheadStart + step * i, zoom: pane.zoom });
+        for (let i = 0; i < PREFETCH_BEHIND; i++) behind.push({ book, pageNum: behindStart - step * i, zoom: pane.zoom });
       }
 
       // Room left in the cache once the mounted pages are accounted for
@@ -2835,8 +3014,9 @@
       const queue = [];
       for (const item of [...ahead, ...behind]) {
         if (queue.length >= room) break;
-        if (item.pageNum < 1 || item.pageNum > state.totalPages) continue;
-        const key = getBitmapCacheKey(item.pageNum, item.zoom);
+        const { book } = item;
+        if (item.pageNum < 1 || item.pageNum > book.totalPages) continue;
+        const key = getBitmapCacheKey(book, item.pageNum, item.zoom);
         if (seen.has(key)) continue;
         seen.add(key);
         queue.push(item);
@@ -2846,20 +3026,19 @@
 
     let prefetchRunId = 0;
     function scheduleIdleNeighborPrerender() {
-      if (!state.pdfDoc) return;
       const runId = ++prefetchRunId; // a newer settle supersedes any running prefetch loop
-      const pdfDoc = state.pdfDoc;
-      const stillValid = () => runId === prefetchRunId && state.pdfDoc === pdfDoc && !anyPaneScrolling();
+      const stillValid = () => runId === prefetchRunId && !anyPaneScrolling();
 
       runWhenIdle(async () => {
         if (!stillValid()) return;
         const queue = buildPrefetchQueue();
         for (const item of queue) {
-          if (!stillValid()) return;
+          const { book } = item;
+          if (!stillValid() || book.closed) return;
           // has() rather than getCachedBitmap(): checking must not refresh LRU order
-          if (state.bitmapCache.has(getBitmapCacheKey(item.pageNum, item.zoom))) continue;
+          if (state.bitmapCache.has(getBitmapCacheKey(book, item.pageNum, item.zoom))) continue;
           try {
-            await getOrRenderSharpBitmap(item.pageNum, item.zoom);
+            await getOrRenderSharpBitmap(book, item.pageNum, item.zoom);
           } catch {}
           await new Promise((resolve) => runWhenIdle(resolve));
         }
@@ -2899,21 +3078,23 @@
     }
 
     function syncPanePageIndicators(paneId) {
+      const { book } = state.panes[paneId];
       const pageNum = state.panes[paneId].currentPage;
       const inputEl = document.getElementById(`${paneId}-page-input`);
       const badgeEl = document.getElementById(`${paneId}-book-page-badge`);
 
-      const printedLabel = getPrintedLabel(pageNum);
+      const printedLabel = getPrintedLabel(pageNum, book);
       if (document.activeElement !== inputEl) {
         inputEl.value = printedLabel;
       }
       badgeEl.textContent = `PDF #${pageNum}`;
-      scheduleSaveStudyData();
+      scheduleSaveStudyData(book);
     }
 
     function jumpPaneToPage(paneId, targetPage, behavior = 'smooth') {
-      if (!state.pdfDoc) return;
-      const clamped = Math.max(1, Math.min(state.totalPages, parseInt(targetPage, 10) || 1));
+      const { book } = state.panes[paneId];
+      if (!book.pdfDoc) return;
+      const clamped = Math.max(1, Math.min(book.totalPages, parseInt(targetPage, 10) || 1));
       const pane = state.panes[paneId];
       pane.currentPage = clamped;
       pane.scrollVelocity = 0;
@@ -2939,7 +3120,7 @@
     // viewport centre) fixed on screen. Already-painted pages stay up, CSS-stretched, until the
     // settled pass re-renders them sharp, so this is cheap enough to call every frame of a pinch.
     function setPaneZoom(paneId, newZoom, propagateSync = true, anchor = null) {
-      if (!state.pdfDoc) return;
+      if (!state.panes[paneId].book.pdfDoc) return;
       const clampedZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, +newZoom.toFixed(2)));
       const applyZoom = (id, anchorPt) => {
         const pane = state.panes[id];
@@ -2953,7 +3134,7 @@
         // Anchor as (page, fraction of that page's height) and offset from the page column centre
         const docY = container.scrollTop + ay;
         const anchorPage = findPageAtScrollY(id, docY);
-        const fracY = (docY - pane.cumulativeTops[anchorPage]) / (state.baseHeights[anchorPage] * oldZoom);
+        const fracY = (docY - pane.cumulativeTops[anchorPage]) / (pane.book.baseHeights[anchorPage] * oldZoom);
         const oldCentreX = Math.max(spacer.offsetWidth, container.clientWidth) / 2;
         const relX = (container.scrollLeft + ax - oldCentreX) / oldZoom;
 
@@ -2964,7 +3145,7 @@
         }
         recomputePaneLayout(id);
 
-        const newDocY = pane.cumulativeTops[anchorPage] + fracY * state.baseHeights[anchorPage] * clampedZoom;
+        const newDocY = pane.cumulativeTops[anchorPage] + fracY * pane.book.baseHeights[anchorPage] * clampedZoom;
         const newCentreX = Math.max(spacer.offsetWidth, container.clientWidth) / 2;
         container.scrollTop = Math.max(0, newDocY - ay);
         container.scrollLeft = Math.max(0, newCentreX + relX * clampedZoom - ax);
@@ -3019,7 +3200,7 @@
       let wheelZoom = null;
       let wheelResetTimer = null;
       container.addEventListener('wheel', (e) => {
-        if (!e.ctrlKey || !state.pdfDoc) return;
+        if (!e.ctrlKey || !pane.book.pdfDoc) return;
         e.preventDefault(); // stop browser page zoom
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
         const delta = Math.max(-WHEEL_ZOOM_MAX_DELTA, Math.min(WHEEL_ZOOM_MAX_DELTA, e.deltaY * unit));
@@ -3037,7 +3218,7 @@
       });
       container.addEventListener('gesturechange', (e) => {
         e.preventDefault();
-        if (gestureStartZoom === null || !state.pdfDoc) return;
+        if (gestureStartZoom === null || !pane.book.pdfDoc) return;
         requestZoom(gestureStartZoom * e.scale, anchorFrom(e.clientX, e.clientY));
       });
       container.addEventListener('gestureend', (e) => {
@@ -3052,7 +3233,7 @@
           if (e.touches.length === 2) pinch = { d0: dist(e.touches) || 1, z0: pane.zoom };
         }, { passive: true });
         container.addEventListener('touchmove', (e) => {
-          if (!pinch || e.touches.length !== 2 || !state.pdfDoc) return;
+          if (!pinch || e.touches.length !== 2 || !pane.book.pdfDoc) return;
           e.preventDefault();
           const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
           const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
@@ -3075,39 +3256,41 @@
     const INDEX_BUSY_RETRY_MS = 300;
     const INDEX_LIVE_SEARCH_THROTTLE_MS = 400;
 
-    async function initFullTextSearchIndex() {
-      const sessionId = ++state.search.indexerSessionId;
-      state.search.pageTexts = new Array(state.totalPages + 1).fill('');
-      state.search.indexedFlags = new Uint8Array(state.totalPages + 1);
-      state.search.indexedCount = 0;
-      state.search.pageBoxCache.clear();
+    async function initFullTextSearchIndex(book) {
+      book.index.pageTexts = new Array(book.totalPages + 1).fill('');
+      book.index.indexedFlags = new Uint8Array(book.totalPages + 1);
+      book.index.indexerRunning = true;
 
-      const cachedIndex = await idbGet('textIndex', state.fileKey);
-      if (sessionId !== state.search.indexerSessionId) return;
+      const cachedIndex = await idbGet('textIndex', book.fileKey);
+      if (book.closed) return;
 
-      if (cachedIndex && Array.isArray(cachedIndex) && cachedIndex.length === state.totalPages + 1) {
-        state.search.pageTexts = cachedIndex;
-        state.search.indexedFlags.fill(1);
-        state.search.indexedCount = state.totalPages;
-        updateIndexStatusPill(true);
-        if (state.search.query) executeSearch(false);
-        await waitForFirstPaint();
-        if (sessionId === state.search.indexerSessionId) startBackgroundThumbnailer();
+      if (Array.isArray(cachedIndex) && cachedIndex.length === book.totalPages + 1) {
+        book.index.pageTexts = cachedIndex;
+        book.index.indexedFlags.fill(1);
+        book.index.indexedCount = book.totalPages;
+        book.index.indexerRunning = false;
+        refreshIndexUI(book);
+        await waitForFirstPaint(book);
+        startBackgroundThumbnailer(book);
         return;
       }
 
-      state.search.indexerRunning = true;
-      updateIndexStatusPill(false);
-
+      refreshIndexUI(book);
       // Defer until the first page is on screen (or a timeout, e.g. a blank first page)
-      await waitForFirstPaint();
-      if (sessionId !== state.search.indexerSessionId) return;
-      runIdleIndexer(sessionId);
+      await waitForFirstPaint(book);
+      runIdleIndexer(book);
     }
 
-    function waitForFirstPaint() {
+    // Status pill and live results only ever show the active book's index
+    function refreshIndexUI(book, search = true) {
+      if (book !== activeBook()) return;
+      updateIndexStatusPill();
+      if (search && state.search.query) executeSearch(false);
+    }
+
+    function waitForFirstPaint(book) {
       return Promise.race([
-        state.firstPaintPromise,
+        book.firstPaintPromise,
         new Promise((resolve) => setTimeout(resolve, INDEX_FIRST_PAINT_TIMEOUT_MS)),
       ]);
     }
@@ -3116,9 +3299,9 @@
       return anyPaneScrolling() || state.inflightSharpRenders.size > 0;
     }
 
-    function runIdleIndexer(sessionId) {
-      const pdfDoc = state.pdfDoc;
-      const alive = () => sessionId === state.search.indexerSessionId && state.pdfDoc === pdfDoc;
+    function runIdleIndexer(book) {
+      const pdfDoc = book.pdfDoc;
+      const alive = () => !book.closed;
       let cursor = 1;
       let lastLiveSearch = 0;
 
@@ -3131,8 +3314,8 @@
         runWhenIdle(async () => {
           if (!alive()) return;
           const batch = [];
-          while (batch.length < INDEX_BATCH_SIZE && cursor <= state.totalPages) {
-            if (!state.search.indexedFlags[cursor]) batch.push(cursor);
+          while (batch.length < INDEX_BATCH_SIZE && cursor <= book.totalPages) {
+            if (!book.index.indexedFlags[cursor]) batch.push(cursor);
             cursor++;
           }
           await Promise.all(
@@ -3140,32 +3323,30 @@
               let text = '';
               try {
                 const page = await pdfDoc.getPage(p);
-                if (alive()) notePageSize(p, page);
+                if (alive()) notePageSize(book, p, page);
                 const tc = await page.getTextContent();
                 text = tc.items.map((it) => it.str).join(' ');
               } catch {}
-              if (!alive() || state.search.indexedFlags[p]) return;
-              state.search.pageTexts[p] = text;
-              state.search.indexedFlags[p] = 1;
-              state.search.indexedCount++;
+              if (!alive() || book.index.indexedFlags[p]) return;
+              book.index.pageTexts[p] = text;
+              book.index.indexedFlags[p] = 1;
+              book.index.indexedCount++;
             })
           );
           if (!alive()) return;
 
-          const complete = state.search.indexedCount >= state.totalPages;
-          updateIndexStatusPill(complete);
+          const complete = book.index.indexedCount >= book.totalPages;
           const now = performance.now();
-          if (state.search.query && (complete || now - lastLiveSearch > INDEX_LIVE_SEARCH_THROTTLE_MS)) {
-            lastLiveSearch = now;
-            executeSearch(false);
-          }
-          if (!complete && cursor <= state.totalPages) {
+          const searchDue = complete || now - lastLiveSearch > INDEX_LIVE_SEARCH_THROTTLE_MS;
+          if (searchDue) lastLiveSearch = now;
+          refreshIndexUI(book, searchDue);
+          if (!complete && cursor <= book.totalPages) {
             step();
           } else {
-            state.search.indexerRunning = false;
-            updateIndexStatusPill(true);
-            idbPut('textIndex', state.fileKey, state.search.pageTexts);
-            startBackgroundThumbnailer();
+            book.index.indexerRunning = false;
+            refreshIndexUI(book, false);
+            idbPut('textIndex', book.fileKey, book.index.pageTexts);
+            startBackgroundThumbnailer(book);
           }
         });
       };
@@ -3180,26 +3361,26 @@
     // first visit. Measures page sizes along the way.
     const BG_THUMB_BUSY_RETRY_MS = 400;
 
-    function startBackgroundThumbnailer() {
-      if (!state.pdfDoc || typeof createImageBitmap !== 'function') return;
-      const sessionId = ++state.bgThumbSessionId;
-      const pdfDoc = state.pdfDoc;
-      const alive = () => sessionId === state.bgThumbSessionId && state.pdfDoc === pdfDoc;
+    function startBackgroundThumbnailer(book) {
+      if (book.closed || typeof createImageBitmap !== 'function') return;
+      const pdfDoc = book.pdfDoc;
+      const alive = () => !book.closed;
 
       // Order pages by distance from the pages being read
-      const anchors = activePaneIds().map((id) => state.panes[id].currentPage);
+      const paneIds = panesShowing(book);
+      const anchors = paneIds.map((id) => state.panes[id].currentPage);
       const order = [];
-      for (let p = 1; p <= state.totalPages; p++) order.push(p);
+      for (let p = 1; p <= book.totalPages; p++) order.push(p);
       order.sort((a, b) =>
         Math.min(...anchors.map((c) => Math.abs(a - c))) - Math.min(...anchors.map((c) => Math.abs(b - c))) || a - b
       );
       let idx = 0;
 
-      const isMounted = (p) => activePaneIds().some((id) => state.panes[id].mountedSlots.has(p));
+      const isMounted = (p) => panesShowing(book).some((id) => state.panes[id].mountedSlots.has(p));
 
       const step = () => {
         if (!alive()) return;
-        while (idx < order.length && state.thumbBlobs.has(order[idx])) idx++;
+        while (idx < order.length && book.thumbBlobs.has(order[idx])) idx++;
         if (idx >= order.length) return;
         if (isRenderingBusy() || document.hidden) {
           setTimeout(step, BG_THUMB_BUSY_RETRY_MS);
@@ -3208,14 +3389,14 @@
         runWhenIdle(async () => {
           if (!alive()) return;
           const p = order[idx++];
-          if (state.thumbBlobs.has(p)) {
+          if (book.thumbBlobs.has(p)) {
             step();
             return;
           }
           try {
             const page = await pdfDoc.getPage(p);
             if (!alive()) return;
-            notePageSize(p, page);
+            notePageSize(book, p, page);
             const base = page.getViewport({ scale: 1.0 });
             const viewport = page.getViewport({ scale: THUMB_WIDTH / base.width });
             const canvas = document.createElement('canvas');
@@ -3223,7 +3404,7 @@
             canvas.height = Math.max(1, Math.round(viewport.height));
             await page.render({ canvas, viewport, background: '#ffffff' }).promise;
             if (!alive()) return;
-            captureThumbnail(p, canvas);
+            captureThumbnail(book, p, canvas);
             canvas.width = 0;
             // Drop this page's cached operator list etc. unless it is on screen: a 1000-page book
             // would otherwise keep every page's drawing commands in memory.
@@ -3235,12 +3416,14 @@
       step();
     }
 
-    function updateIndexStatusPill(isComplete) {
+    function updateIndexStatusPill() {
+      const book = activeBook();
+      const isComplete = !book.index.indexerRunning;
       const dot = document.getElementById('index-status-dot');
       const txt = document.getElementById('index-status-text');
       const searchBadge = document.getElementById('search-indexing-badge');
 
-      if (!state.pdfDoc) {
+      if (!book.pdfDoc) {
         dot.className = 'w-2 h-2 rounded-full bg-slate-400';
         txt.textContent = 'Idle';
         return;
@@ -3248,12 +3431,12 @@
 
       if (isComplete) {
         dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-        txt.textContent = `${state.totalPages}/${state.totalPages} indexed`;
+        txt.textContent = `${book.totalPages}/${book.totalPages} indexed`;
         searchBadge.classList.add('hidden');
       } else {
         dot.className = 'w-2 h-2 rounded-full bg-indigo-500 animate-pulse';
-        txt.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}`;
-        searchBadge.textContent = `Indexing ${state.search.indexedCount}/${state.totalPages}...`;
+        txt.textContent = `Indexing ${book.index.indexedCount}/${book.totalPages}`;
+        searchBadge.textContent = `Indexing ${book.index.indexedCount}/${book.totalPages}...`;
         searchBadge.classList.remove('hidden');
       }
     }
@@ -3266,13 +3449,14 @@
     }
 
     function executeSearch(jumpToFirst = true) {
+      const book = activeBook();
       const floatingInput = document.getElementById('search-input');
       const rawQuery = floatingInput.value.trim();
       state.search.query = rawQuery;
       const resultsList = document.getElementById('search-results-list');
       const counterEl = document.getElementById('search-counter');
 
-      if (!rawQuery || !state.pdfDoc) {
+      if (!rawQuery || !book.pdfDoc) {
         state.search.matches = [];
         state.search.activeMatchIdx = -1;
         counterEl.textContent = '0 matches';
@@ -3289,9 +3473,9 @@
       }
 
       const matches = [];
-      for (let p = 1; p <= state.totalPages; p++) {
-        if (state.search.indexedFlags?.[p] !== 1) continue;
-        const text = state.search.pageTexts[p];
+      for (let p = 1; p <= book.totalPages; p++) {
+        if (book.index.indexedFlags?.[p] !== 1) continue;
+        const text = book.index.pageTexts[p];
         if (!text) continue;
 
         regex.lastIndex = 0;
@@ -3317,10 +3501,11 @@
       }
 
       state.search.matches = matches;
+      state.search.book = book;
 
       if (matches.length === 0) {
         state.search.activeMatchIdx = -1;
-        counterEl.textContent = state.search.indexerRunning ? 'Searching...' : '0 matches';
+        counterEl.textContent = book.index.indexerRunning ? 'Searching...' : '0 matches';
         resultsList.innerHTML = `<div class="p-6 text-center text-xs opacity-60">No matches found for "<strong>${escapeHtml(rawQuery)}</strong>".</div>`;
         refreshAllVisibleSearchLayers();
         return;
@@ -3360,11 +3545,11 @@
                 </p>
               </div>
               <div class="flex items-center gap-1 shrink-0 pt-0.5">
-                <button onclick="goToSearchMatch(${idx}, 'left')" title="Open Match in Left Pane"
+                <button onclick="goToSearchMatch(${idx}, 'left')" title="Open Match in Left Pane" data-go="left"
                   class="w-6 h-6 rounded bg-indigo-500/15 hover:bg-indigo-600 text-indigo-600 hover:text-white border border-indigo-500/30 text-[11px] font-bold transition">
                   L
                 </button>
-                <button onclick="goToSearchMatch(${idx}, 'right')" title="Open Match in Right Pane"
+                <button onclick="goToSearchMatch(${idx}, 'right')" title="Open Match in Right Pane" data-go="right"
                   class="w-6 h-6 rounded bg-emerald-500/15 hover:bg-emerald-600 text-emerald-600 hover:text-white border border-emerald-500/30 text-[11px] font-bold transition">
                   R
                 </button>
@@ -3389,7 +3574,7 @@
         row.scrollIntoView({ block: 'nearest' });
       });
 
-      jumpPaneToPage(targetPane, hit.page, 'smooth');
+      goToPage(targetPane, hit.page, 'smooth');
       refreshAllVisibleSearchLayers();
     };
 
@@ -3402,20 +3587,21 @@
     }
 
     async function renderSearchBoxesOnSlot(slot, pageNum) {
+      const { book } = slot;
       slot.searchLayer.innerHTML = '';
       const { query, caseSensitive, wholeWord, matches, activeMatchIdx } = state.search;
-      if (!query || !state.pdfDoc) return;
+      if (!query || book !== state.search.book) return;
 
       const pageMatches = matches.filter((m) => m.page === pageNum);
       if (pageMatches.length === 0) return;
 
       const activeHit = matches[activeMatchIdx];
       const cacheKey = `${pageNum}_${query}_${caseSensitive}_${wholeWord}`;
-      let normalizedBoxes = state.search.pageBoxCache.get(cacheKey);
+      let normalizedBoxes = book.index.pageBoxCache.get(cacheKey);
 
       if (!normalizedBoxes) {
         try {
-          const page = await state.pdfDoc.getPage(pageNum);
+          const page = await book.pdfDoc.getPage(pageNum);
           const vp = page.getViewport({ scale: 1.0 });
           const tc = await page.getTextContent();
           const regex = buildSearchRegex(query, caseSensitive, wholeWord);
@@ -3450,7 +3636,7 @@
               });
             }
           }
-          state.search.pageBoxCache.set(cacheKey, normalizedBoxes);
+          book.index.pageBoxCache.set(cacheKey, normalizedBoxes);
         } catch {
           return;
         }
@@ -3470,10 +3656,10 @@
     }
 
     // ==================== 4. PINNED FORMULA & TABLE SNAPSHOTS (F) ====================
-    async function captureFormulaSnapshot(pageNum, normRect) {
-      if (!state.pdfDoc) return;
+    async function captureFormulaSnapshot(book, pageNum, normRect) {
+      if (!book.pdfDoc) return;
       try {
-        const page = await state.pdfDoc.getPage(pageNum);
+        const page = await book.pdfDoc.getPage(pageNum);
         const vp = page.getViewport({ scale: 2.0 }); // Crisp 2x snapshot capture
         const fullCanvas = document.createElement('canvas');
         fullCanvas.width = Math.max(1, Math.floor(vp.width));
@@ -3497,15 +3683,15 @@
         cropCanvas.width = 0;
         cropCanvas.height = 0;
 
-        state.studyData.pinnedFormulas.push({
+        book.studyData.pinnedFormulas.push({
           id: `fm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           page: pageNum,
           dataUrl,
-          label: `p.${getPrintedLabel(pageNum)} (PDF #${pageNum})`,
+          label: `p.${getPrintedLabel(pageNum, book)} (PDF #${pageNum})`,
         });
 
         state.formulasCollapsed = false;
-        scheduleSaveStudyData();
+        scheduleSaveStudyData(book);
         renderPinnedFormulasBar();
         setActiveTool('select');
         showToast('Formula snapshot pinned to top bar!', 'success');
@@ -3519,7 +3705,7 @@
       const bar = document.getElementById('pinned-formulas-bar');
       const strip = document.getElementById('pinned-formulas-strip');
       const countLabel = document.getElementById('formula-count-label');
-      const formulas = state.studyData.pinnedFormulas || [];
+      const formulas = openBooks().flatMap((b) => b.studyData.pinnedFormulas || []);
 
       if (formulas.length === 0) {
         bar.classList.add('hidden');
@@ -3543,7 +3729,7 @@
           (fm) => `
           <div class="group relative shrink-0 rounded-xl border border-violet-500/30 bg-white overflow-hidden shadow-2xs flex flex-col max-w-[300px]">
             <div class="px-2 py-0.5 bg-violet-600 text-white text-[10px] font-mono tabular-nums flex items-center justify-between gap-2">
-              <button onclick="jumpPaneToPage('left', ${fm.page})" title="Jump to source page" class="hover:underline truncate">
+              <button onclick="goToFormula('${fm.id}')" title="Jump to source page" class="hover:underline truncate">
                 ${escapeHtml(fm.label)}
               </button>
               <button onclick="deletePinnedFormula('${fm.id}')" title="Unpin Formula" class="hover:text-rose-200 font-bold">✕</button>
@@ -3557,14 +3743,22 @@
     }
 
     window.deletePinnedFormula = function (id) {
-      state.studyData.pinnedFormulas = state.studyData.pinnedFormulas.filter((f) => f.id !== id);
-      scheduleSaveStudyData();
+      const book = openBooks().find((b) => b.studyData.pinnedFormulas.some((f) => f.id === id));
+      if (!book) return;
+      book.studyData.pinnedFormulas = book.studyData.pinnedFormulas.filter((f) => f.id !== id);
+      scheduleSaveStudyData(book);
       renderPinnedFormulasBar();
       showToast('Unpinned formula snapshot');
     };
 
+    window.goToFormula = function (id) {
+      const book = openBooks().find((b) => b.studyData.pinnedFormulas.some((f) => f.id === id));
+      if (book) jumpPaneToPage(panesShowing(book)[0], book.studyData.pinnedFormulas.find((f) => f.id === id).page);
+    };
+
     // ==================== 5. ANNOTATIONS: HIGHLIGHTS, STAMPS & TAGGED NOTES ====================
     function attachAnnotationLayerEvents(annoLayer, paneId, pageNum) {
+      const { book } = state.panes[paneId];
       let isDrawingBox = false;
       let startX = 0;
       let startY = 0;
@@ -3577,15 +3771,15 @@
         const normY = (e.clientY - rect.top) / rect.height;
 
         if (state.activeTool === 'stamp') {
-          state.studyData.stamps.push({
+          book.studyData.stamps.push({
             id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             page: pageNum,
             type: state.stampType,
             x: normX,
             y: normY,
           });
-          scheduleSaveStudyData();
-          refreshPageAnnotationsAcrossPanes(pageNum);
+          scheduleSaveStudyData(book);
+          refreshPageAnnotationsAcrossPanes(book, pageNum);
           return;
         }
 
@@ -3598,9 +3792,9 @@
             text: '',
             tag: 'Revisit',
           };
-          state.studyData.notes.push(newNote);
-          scheduleSaveStudyData();
-          refreshPageAnnotationsAcrossPanes(pageNum);
+          book.studyData.notes.push(newNote);
+          scheduleSaveStudyData(book);
+          refreshPageAnnotationsAcrossPanes(book, pageNum);
           openNoteEditorModal(newNote.id);
           return;
         }
@@ -3662,16 +3856,16 @@
           };
 
           if (capturedTool === 'formula') {
-            await captureFormulaSnapshot(pageNum, normRect);
+            await captureFormulaSnapshot(book, pageNum, normRect);
           } else {
-            state.studyData.highlights.push({
+            book.studyData.highlights.push({
               id: `hl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               page: pageNum,
               color: state.highlightColor,
               rects: [normRect],
             });
-            scheduleSaveStudyData();
-            refreshPageAnnotationsAcrossPanes(pageNum);
+            scheduleSaveStudyData(book);
+            refreshPageAnnotationsAcrossPanes(book, pageNum);
           }
         }
       };
@@ -3692,6 +3886,7 @@
         : anchor?.parentElement?.closest('.page-slot');
 
       if (!slotEl) return;
+      const { book } = state.panes[slotEl.closest('#pane-right') ? 'right' : 'left'];
       const pageNum = parseInt(slotEl.dataset.page, 10);
       const slotRect = slotEl.getBoundingClientRect();
       const rects = Array.from(range.getClientRects())
@@ -3704,30 +3899,31 @@
         }));
 
       if (rects.length > 0) {
-        state.studyData.highlights.push({
+        book.studyData.highlights.push({
           id: `hl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           page: pageNum,
           color: state.highlightColor,
           rects,
         });
         sel.removeAllRanges();
-        scheduleSaveStudyData();
-        refreshPageAnnotationsAcrossPanes(pageNum);
+        scheduleSaveStudyData(book);
+        refreshPageAnnotationsAcrossPanes(book, pageNum);
       }
     });
 
-    function refreshPageAnnotationsAcrossPanes(pageNum) {
-      ['left', 'right'].forEach((paneId) => {
+    function refreshPageAnnotationsAcrossPanes(book, pageNum) {
+      panesShowing(book).forEach((paneId) => {
         const slot = state.panes[paneId].mountedSlots.get(pageNum);
         if (slot) renderAnnotationsOnSlot(slot, pageNum);
       });
     }
 
     function renderAnnotationsOnSlot(slot, pageNum) {
+      const { book } = slot;
       const annoLayer = slot.annoLayer;
       annoLayer.innerHTML = '';
 
-      state.studyData.highlights
+      book.studyData.highlights
         .filter((h) => h.page === pageNum)
         .forEach((hl) => {
           hl.rects.forEach((r) => {
@@ -3742,9 +3938,9 @@
             div.addEventListener('click', (e) => {
               if (state.activeTool === 'eraser') {
                 e.stopPropagation();
-                state.studyData.highlights = state.studyData.highlights.filter((item) => item.id !== hl.id);
-                scheduleSaveStudyData();
-                refreshPageAnnotationsAcrossPanes(pageNum);
+                book.studyData.highlights = book.studyData.highlights.filter((item) => item.id !== hl.id);
+                scheduleSaveStudyData(book);
+                refreshPageAnnotationsAcrossPanes(book, pageNum);
               }
             });
             annoLayer.appendChild(div);
@@ -3757,7 +3953,7 @@
         review: { symbol: '?', cls: 'bg-amber-50/95 text-amber-600 border-amber-400' },
       };
 
-      state.studyData.stamps
+      book.studyData.stamps
         .filter((s) => s.page === pageNum)
         .forEach((st) => {
           const cfg = stampStyles[st.type] || stampStyles.check;
@@ -3770,20 +3966,20 @@
           badge.addEventListener('click', (e) => {
             e.stopPropagation();
             if (state.activeTool === 'eraser') {
-              state.studyData.stamps = state.studyData.stamps.filter((item) => item.id !== st.id);
-              scheduleSaveStudyData();
-              refreshPageAnnotationsAcrossPanes(pageNum);
+              book.studyData.stamps = book.studyData.stamps.filter((item) => item.id !== st.id);
+              scheduleSaveStudyData(book);
+              refreshPageAnnotationsAcrossPanes(book, pageNum);
             } else if (st.type === 'cross') {
               st.type = 'check';
-              scheduleSaveStudyData();
-              refreshPageAnnotationsAcrossPanes(pageNum);
+              scheduleSaveStudyData(book);
+              refreshPageAnnotationsAcrossPanes(book, pageNum);
               showToast('Flipped ✗ → ✓ Solved!', 'success');
             }
           });
           annoLayer.appendChild(badge);
         });
 
-      state.studyData.notes.forEach((note, globalIdx) => {
+      book.studyData.notes.forEach((note, globalIdx) => {
         if (note.page !== pageNum) return;
         const pin = document.createElement('button');
         pin.type = 'button';
@@ -3795,9 +3991,9 @@
         pin.addEventListener('click', (e) => {
           e.stopPropagation();
           if (state.activeTool === 'eraser') {
-            state.studyData.notes = state.studyData.notes.filter((item) => item.id !== note.id);
-            scheduleSaveStudyData();
-            refreshPageAnnotationsAcrossPanes(pageNum);
+            book.studyData.notes = book.studyData.notes.filter((item) => item.id !== note.id);
+            scheduleSaveStudyData(book);
+            refreshPageAnnotationsAcrossPanes(book, pageNum);
           } else {
             openNoteEditorModal(note.id);
           }
@@ -3822,7 +4018,7 @@
       state.missedReviewIdx = ((state.missedReviewIdx + delta) % missed.length + missed.length) % missed.length;
       const target = missed[state.missedReviewIdx];
       switchSidebarTab('missed');
-      jumpPaneToPage('left', target.page, 'smooth');
+      goToPage('left', target.page, 'smooth');
       updateSidebarUI();
     }
 
@@ -3831,7 +4027,7 @@
       if (!st) return;
       st.type = 'check';
       scheduleSaveStudyData();
-      refreshPageAnnotationsAcrossPanes(st.page);
+      refreshPageAnnotationsAcrossPanes(activeBook(), st.page);
       showToast('Marked problem solved (✗ → ✓)!', 'success');
     };
 
@@ -3922,7 +4118,7 @@
             const isLinked = typeof bm.leftPage === 'number' && typeof bm.rightPage === 'number';
             if (isLinked) {
               const lLbl = getPrintedLabel(bm.leftPage);
-              const rLbl = getPrintedLabel(bm.rightPage);
+              const rLbl = bm.rightLabel || getPrintedLabel(bm.rightPage);
               return `
                 <div class="bg-indigo-500/10 border border-indigo-500/30 rounded-xl p-2.5 transition group">
                   <div class="flex items-start justify-between gap-2">
@@ -3932,13 +4128,14 @@
                       </span>
                       <p class="text-xs font-semibold leading-snug">${escapeHtml(bm.label)}</p>
                       <p class="text-[11px] font-mono tabular-nums opacity-75 mt-0.5">L: p.${escapeHtml(lLbl)} (#${bm.leftPage}) ↔ R: p.${escapeHtml(rLbl)} (#${bm.rightPage})</p>
+                      ${bm.rightFileName ? `<p class="text-[11px] opacity-75 truncate">R: ${escapeHtml(bm.rightFileName)}</p>` : ''}
                     </div>
                     <button onclick="deleteBookmark('${bm.id}')" title="Delete Bookmark"
                       class="opacity-0 group-hover:opacity-100 opacity-60 hover:text-rose-500 p-1 transition">
                       <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                     </button>
                   </div>
-                  <button onclick="openLinkedBookmark(${bm.leftPage}, ${bm.rightPage})"
+                  <button onclick="openLinkedBookmark('${bm.id}')"
                     class="w-full mt-2 py-1.5 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold transition">
                     Open Both Panes (L ↔ R)
                   </button>
@@ -3959,11 +4156,11 @@
                   </button>
                 </div>
                 <div class="grid grid-cols-2 gap-1.5 mt-2">
-                  <button onclick="jumpPaneToPage('left', ${bm.page})"
+                  <button data-go="left" onclick="goToPage('left', ${bm.page})"
                     class="py-1 px-2 rounded-lg themed-surface hover:border-indigo-400 text-indigo-600 border text-[11px] font-semibold transition">
                     Open Left (L)
                   </button>
-                  <button onclick="jumpPaneToPage('right', ${bm.page})"
+                  <button data-go="right" onclick="goToPage('right', ${bm.page})"
                     class="py-1 px-2 rounded-lg themed-surface hover:border-emerald-400 text-emerald-600 border text-[11px] font-semibold transition">
                     Open Right (R)
                   </button>
@@ -3987,7 +4184,7 @@
                 isCurrent ? 'bg-rose-500/15 border-rose-500/50' : 'themed-subtle'
               }">
                 <div class="flex items-center justify-between gap-2">
-                  <button onclick="state.missedReviewIdx=${idx}; jumpPaneToPage('left', ${st.page}); updateSidebarUI();"
+                  <button onclick="state.missedReviewIdx=${idx}; goToPage('left', ${st.page}); updateSidebarUI();"
                     class="text-left flex items-center gap-2">
                     <span class="w-5 h-5 rounded-full bg-rose-600 text-white text-[11px] font-bold flex items-center justify-center">✗</span>
                     <div>
@@ -4034,7 +4231,7 @@
                     p.${escapeHtml(printed)} (#${n.page})
                   </span>
                   <div class="flex items-center gap-1.5">
-                    <button onclick="jumpPaneToPage('left', ${n.page})" class="text-[11px] font-medium text-indigo-500 hover:underline">Go</button>
+                    <button onclick="goToPage('left', ${n.page})" class="text-[11px] font-medium text-indigo-500 hover:underline">Go</button>
                     <button onclick="openNoteEditorModal('${n.id}')" class="text-[11px] font-medium opacity-75 hover:opacity-100">Edit</button>
                   </div>
                 </div>
@@ -4058,14 +4255,37 @@
         .replace(/"/g, '&quot;');
     }
 
-    window.jumpPaneToPage = jumpPaneToPage;
+    // Navigation from the sidebar and search: page numbers there belong to the active book, so with two
+    // PDFs open they can only go to the pane showing it.
+    window.goToPage = function (paneId, pageNum, behavior) {
+      jumpPaneToPage(hasTwoBooks() ? state.activePane : paneId, pageNum, behavior);
+    };
 
-    window.openLinkedBookmark = function (leftPage, rightPage) {
+    window.openLinkedBookmark = async function (id) {
+      const book = activeBook();
+      const bm = book.studyData.bookmarks.find((b) => b.id === id);
+      if (!bm) return;
       if (state.viewMode === 'single') {
         document.getElementById('btn-view-split').click();
       }
-      jumpPaneToPage('left', leftPage, 'smooth');
-      jumpPaneToPage('right', rightPage, 'smooth');
+      if (bm.rightFileKey) {
+        // The answer page is in another PDF: bring that one up in the right pane
+        if (state.panes.left.book !== book) placeBook(book, 'left');
+        if (state.panes.right.book.fileKey !== bm.rightFileKey) {
+          const blob = await idbGet('pdfBlobs', bm.rightFileKey);
+          if (blob) await loadPdfBlob(blob, bm.rightFileName, false, 'right');
+          if (state.panes.right.book.fileKey !== bm.rightFileKey) {
+            showToast(`Open "${bm.rightFileName}" in the right pane to use this pair.`, 'warn');
+            jumpPaneToPage('left', bm.leftPage, 'smooth');
+            return;
+          }
+        }
+      } else if (hasTwoBooks()) {
+        placeBook(book, state.activePane === 'left' ? 'right' : 'left'); // both pages are in this PDF
+        saveSession();
+      }
+      jumpPaneToPage('left', bm.leftPage, 'smooth');
+      jumpPaneToPage('right', bm.rightPage, 'smooth');
     };
 
     window.deleteBookmark = function (id) {
@@ -4114,7 +4334,7 @@
       } else {
         listEl.innerHTML = books
           .map((b) => {
-            const isActive = b.fileKey === state.fileKey;
+            const isActive = openBooks().some((open) => open.fileKey === b.fileKey);
             const hasBlob = storedBlobs.has(b.fileKey);
             return `
               <div class="p-3 rounded-xl border flex items-center justify-between gap-2 ${
@@ -4132,13 +4352,17 @@
                 <div class="flex items-center gap-1.5 shrink-0">
                   ${
                     hasBlob
-                      ? `<button onclick="resumeBookFromShelf('${escapeHtml(b.fileKey)}')"
+                      ? `<button onclick="resumeBookFromShelf(${escapeHtml(JSON.stringify(b.fileKey))})"
                           class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition">
                           Resume
+                        </button>
+                        <button onclick="resumeBookFromShelf(${escapeHtml(JSON.stringify(b.fileKey))}, 'right')" title="Open beside the current PDF, in the right pane"
+                          class="px-2.5 py-1 rounded-lg themed-surface hover:border-emerald-400 text-emerald-600 border text-xs font-semibold transition">
+                          Open right
                         </button>`
                       : `<span class="text-[10px] opacity-60">Re-open file</span>`
                   }
-                  <button onclick="removeBookFromShelf('${escapeHtml(b.fileKey)}')" title="Remove from Shelf"
+                  <button onclick="removeBookFromShelf(${escapeHtml(JSON.stringify(b.fileKey))})" title="Remove from Shelf"
                     class="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 transition">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                   </button>
@@ -4151,14 +4375,14 @@
       lucide.createIcons();
     }
 
-    window.resumeBookFromShelf = async function (fileKey) {
+    window.resumeBookFromShelf = async function (fileKey, paneId = 'left') {
       const [book, blob] = await Promise.all([idbGet('bookshelf', fileKey), idbGet('pdfBlobs', fileKey)]);
       if (!book || !blob) {
         showToast('Book file not cached locally; please open the PDF file.', 'warn');
         return;
       }
       document.getElementById('bookshelf-modal').classList.add('hidden');
-      await loadPdfBlob(blob, book.fileName, false);
+      await loadPdfBlob(blob, book.fileName, false, paneId);
     };
 
     window.removeBookFromShelf = async function (fileKey) {
@@ -4180,6 +4404,7 @@
     };
 
     // ==================== SCRATCHPAD (editable math notation, no evaluation) ====================
+    // Always the left PDF's, so clicking around an answer key on the right does not swap it out.
     const MATHLIVE_BASE = 'https://cdn.jsdelivr.net/npm/mathlive@0.111.4';
     let mathlive = null; // module, loaded the first time the scratchpad opens
     let lastScratchpadField = null;
@@ -4235,13 +4460,13 @@
     }
 
     function saveScratchpad() {
-      state.studyData.scratchpadMath = scratchpadFields().map((f) => f.value);
-      scheduleSaveStudyData();
+      state.panes.left.book.studyData.scratchpadMath = scratchpadFields().map((f) => f.value);
+      scheduleSaveStudyData(state.panes.left.book);
     }
 
     function renderScratchpad() {
       if (!mathlive) return;
-      const { scratchpad, scratchpadMath } = state.studyData;
+      const { scratchpad, scratchpadMath } = state.panes.left.book.studyData;
       const lines = scratchpadMath || (scratchpad ? scratchpad.split('\n').map(plainLineToLatex) : []);
       const box = document.getElementById('scratchpad-lines');
       box.replaceChildren();
@@ -4330,16 +4555,27 @@
 
     // ==================== EVENT WIRING ====================
     function initEventListeners() {
-      const handleFile = async (file) => {
+      const handleFile = async (file, paneId = 'left') => {
         if (!file || file.type !== 'application/pdf') {
           showToast('Please choose a valid PDF file.', 'warn');
           return;
         }
-        await loadPdfBlob(file, file.name, false);
+        await loadPdfBlob(file, file.name, false, paneId);
       };
 
       document.getElementById('file-input').addEventListener('change', (e) => {
         if (e.target.files?.[0]) handleFile(e.target.files[0]);
+      });
+      document.getElementById('right-file-input').addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = ''; // so the same file can be picked again after closing it
+        if (file) handleFile(file, 'right');
+      });
+      document.getElementById('btn-close-right-pdf').addEventListener('click', closeSecondPdf);
+      ['left', 'right'].forEach((paneId) => {
+        const paneEl = document.getElementById(`pane-${paneId}`);
+        paneEl.addEventListener('pointerdown', () => setActivePane(paneId), true);
+        paneEl.addEventListener('focusin', () => setActivePane(paneId));
       });
       document.getElementById('empty-file-input').addEventListener('change', (e) => {
         if (e.target.files?.[0]) handleFile(e.target.files[0]);
@@ -4372,7 +4608,7 @@
         e.preventDefault();
         document.getElementById('drop-zone-box')?.classList.remove('border-indigo-500', 'bg-indigo-500/10');
         const file = e.dataTransfer?.files?.[0];
-        if (file) handleFile(file);
+        if (file) handleFile(file, e.target.closest('#pane-right') ? 'right' : 'left');
       });
 
       // Tool Buttons, Swatches & Stamp Choices
@@ -4422,6 +4658,10 @@
         if (!state.pdfDoc) return;
         const leftPage = state.panes.left.currentPage;
         const rightPage = state.panes.right.currentPage;
+        if (hasTwoBooks()) {
+          swapBooks();
+          return;
+        }
         jumpPaneToPage('left', rightPage, 'smooth');
         jumpPaneToPage('right', leftPage, 'smooth');
         showToast(`Swapped panes: L #${rightPage} ↔ R #${leftPage}`);
@@ -4450,11 +4690,12 @@
         toggleScratchpad();
       });
       document.getElementById('btn-clear-scratchpad').addEventListener('click', () => {
-        state.studyData.scratchpad = '';
-        state.studyData.scratchpadMath = [];
+        const { book } = state.panes.left;
+        book.studyData.scratchpad = '';
+        book.studyData.scratchpadMath = [];
         renderScratchpad();
         if (state.scratchpadOpen) focusScratchpadField(activeScratchpadField());
-        scheduleSaveStudyData();
+        scheduleSaveStudyData(book);
       });
       document.querySelectorAll('.math-sym-btn').forEach((btn) => {
         btn.addEventListener('mousedown', (e) => e.preventDefault()); // keep the caret in its line
@@ -4585,7 +4826,7 @@
         state.search.caseSensitive = !state.search.caseSensitive;
         e.currentTarget.classList.toggle('bg-indigo-600', state.search.caseSensitive);
         e.currentTarget.classList.toggle('text-white', state.search.caseSensitive);
-        state.search.pageBoxCache.clear();
+        openBooks().forEach((b) => b.index.pageBoxCache.clear());
         executeSearch(true);
       });
 
@@ -4593,7 +4834,7 @@
         state.search.wholeWord = !state.search.wholeWord;
         e.currentTarget.classList.toggle('bg-indigo-600', state.search.wholeWord);
         e.currentTarget.classList.toggle('text-white', state.search.wholeWord);
-        state.search.pageBoxCache.clear();
+        openBooks().forEach((b) => b.index.pageBoxCache.clear());
         executeSearch(true);
       });
 
@@ -4635,6 +4876,7 @@
 
       btnSingle.addEventListener('click', () => {
         state.viewMode = 'single';
+        setActivePane('left');
         paneRight.classList.add('hidden');
         divider.classList.add('hidden');
         paneLeft.style.width = '100%';
@@ -4681,8 +4923,9 @@
       // Pane Header Controls
       document.querySelectorAll('.pane-ctrl').forEach((btn) => {
         btn.addEventListener('click', () => {
-          if (!state.pdfDoc) return;
           const paneId = btn.dataset.pane;
+          setActivePane(paneId);
+          if (!state.pdfDoc) return;
           const action = btn.dataset.action;
           const pane = state.panes[paneId];
 
@@ -4692,7 +4935,7 @@
           if (action === 'zoom-out') setPaneZoom(paneId, pane.zoom - 0.15);
           if (action === 'fit-width') {
             const viewW = document.getElementById(`${paneId}-scroll-container`).clientWidth - 40;
-            const baseW = state.baseWidths[pane.currentPage] || 612;
+            const baseW = pane.book.baseWidths[pane.currentPage] || 612;
             setPaneZoom(paneId, viewW / baseW);
           }
           if (action === 'bookmark') {
@@ -4711,9 +4954,11 @@
         const lPage = state.panes.left.currentPage;
         const rPage = state.panes.right.currentPage;
         document.getElementById('bookmark-modal-title').innerHTML = `<i data-lucide="link" class="w-4 h-4 text-indigo-500"></i> Save Linked Chapter ↔ Answer Pair`;
-        document.getElementById('bookmark-modal-subtitle').textContent = `Left: p.${getPrintedLabel(lPage)} (#${lPage})  ↔  Right: p.${getPrintedLabel(rPage)} (#${rPage})`;
+        const lLabel = getPrintedLabel(lPage, state.panes.left.book);
+        const rLabel = getPrintedLabel(rPage, state.panes.right.book);
+        document.getElementById('bookmark-modal-subtitle').textContent = `Left: p.${lLabel} (#${lPage})  ↔  Right: p.${rLabel} (#${rPage})`;
         const input = document.getElementById('bookmark-label-input');
-        input.value = `Problems p.${getPrintedLabel(lPage)} ↔ Answers p.${getPrintedLabel(rPage)}`;
+        input.value = `Problems p.${lLabel} ↔ Answers p.${rLabel}`;
         document.getElementById('bookmark-modal').classList.remove('hidden');
         lucide.createIcons();
         setTimeout(() => {
@@ -4726,7 +4971,7 @@
       ['left', 'right'].forEach((paneId) => {
         const input = document.getElementById(`${paneId}-page-input`);
         const parseAndJump = () => {
-          const resolved = resolveUserPageInput(input.value);
+          const resolved = resolveUserPageInput(input.value, state.panes[paneId].book);
           if (resolved) {
             jumpPaneToPage(paneId, resolved);
           } else {
@@ -4780,18 +5025,26 @@
 
       const confirmBookmark = () => {
         if (state.pendingBookmarkMode === 'linked') {
+          const leftBook = state.panes.left.book;
+          const rightBook = state.panes.right.book;
           const lPage = state.panes.left.currentPage;
           const rPage = state.panes.right.currentPage;
           const label =
             document.getElementById('bookmark-label-input').value.trim() ||
-            `p.${getPrintedLabel(lPage)} ↔ p.${getPrintedLabel(rPage)}`;
-          state.studyData.bookmarks.unshift({
+            `p.${getPrintedLabel(lPage, leftBook)} ↔ p.${getPrintedLabel(rPage, rightBook)}`;
+          leftBook.studyData.bookmarks.unshift({
             id: `bm_link_${Date.now()}`,
             label,
             leftPage: lPage,
             rightPage: rPage,
+            ...(hasTwoBooks() && {
+              rightFileKey: rightBook.fileKey,
+              rightFileName: rightBook.fileName,
+              rightLabel: getPrintedLabel(rPage, rightBook),
+            }),
           });
-          scheduleSaveStudyData();
+          setActivePane('left'); // the pair is listed with the left PDF
+          scheduleSaveStudyData(leftBook);
           closeBookmarkModal();
           switchSidebarTab('bookmarks');
           showToast(`Saved linked pair "${label}"`, 'success');
@@ -4837,7 +5090,7 @@
           note.text = document.getElementById('note-textarea').value.trim();
           note.tag = state.editingNoteTag || '';
           scheduleSaveStudyData();
-          refreshPageAnnotationsAcrossPanes(note.page);
+          refreshPageAnnotationsAcrossPanes(activeBook(), note.page);
           showToast('Margin note saved', 'success');
         }
         closeNoteModal();
@@ -4849,7 +5102,7 @@
           const p = note.page;
           state.studyData.notes = state.studyData.notes.filter((n) => n.id !== note.id);
           scheduleSaveStudyData();
-          refreshPageAnnotationsAcrossPanes(p);
+          refreshPageAnnotationsAcrossPanes(activeBook(), p);
           showToast('Margin note deleted');
         }
         closeNoteModal();
@@ -4948,9 +5201,10 @@
         showToast('PDF engine failed to load. Check your connection and reload.', 'warn');
       });
       // Don't lose batched thumbnail writes when the tab is hidden or closed
-      window.addEventListener('pagehide', flushThumbnailWrites);
+      const flushAllThumbnails = () => openBooks().forEach(flushThumbnailWrites);
+      window.addEventListener('pagehide', flushAllThumbnails);
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') flushThumbnailWrites();
+        if (document.visibilityState === 'hidden') flushAllThumbnails();
       });
       await refreshShelfBadge();
 
@@ -4975,6 +5229,8 @@
       if (recent && recent.fileKey) {
         const blob = await idbGet('pdfBlobs', recent.fileKey);
         if (blob) await loadPdfBlob(blob, recent.fileName, false);
+        const rightBlob = recent.rightFileKey && (await idbGet('pdfBlobs', recent.rightFileKey));
+        if (rightBlob) await loadPdfBlob(rightBlob, recent.rightFileName, false, 'right');
       }
     });
   </script>
